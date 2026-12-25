@@ -223,7 +223,13 @@ export interface GpuNestedLayoutOptions {
  */
 export class GpuNestedLayout implements StreamSolver {
   private readonly device: Device;
-  private readonly topo: NestedSolverTopology;
+  // The solve's own numbers. The plan and its topology are not kept: their arrays are in the textures once the
+  // constructor returns, and the solve reads none of them again (#381).
+  /** Leaves: the positions a readback returns (in node order). */
+  readonly nodeCount: number;
+  /** Solve ticks of the whole layout. */
+  private readonly iterations: number;
+  private readonly rootRadius: number;
   /** Slots, slot atlas width and height. */
   private readonly slots: number;
   private readonly width: number;
@@ -300,7 +306,7 @@ export class GpuNestedLayout implements StreamSolver {
 
   /** The next item's estimated GPU time, ms, for the stream tick the solve is at. */
   itemCostMs(kind: ItemKind, bands: number): number {
-    const leaves = this.topo.leafCount;
+    const leaves = this.nodeCount;
     if (this.organising) return itemCostMs(kind, leaves, bands, NESTED_ORGANISE_NS);
     if (kind === "prep") return NESTED_COMPACT_BUDGET_SHARE * (NESTED_COMPACT.prepMs + (NESTED_COMPACT.prepNsPerLeaf * leaves) / 1e6);
     if (kind === "force") return this.gatherMs / Math.max(1, bands);
@@ -309,7 +315,7 @@ export class GpuNestedLayout implements StreamSolver {
 
   /** Estimated GPU time of a readback's composition, ms. */
   get readbackCostMs(): number {
-    return (NESTED_READBACK_NS * this.topo.leafCount) / 1e6;
+    return (NESTED_READBACK_NS * this.nodeCount) / 1e6;
   }
 
   /**
@@ -339,7 +345,9 @@ export class GpuNestedLayout implements StreamSolver {
   constructor(device: Device, plan: NestedLayoutPlan, options: GpuNestedLayoutOptions = {}) {
     const topo = plan.topo;
     this.device = device;
-    this.topo = topo;
+    this.nodeCount = topo.leafCount;
+    this.iterations = topo.iterations;
+    this.rootRadius = topo.rootRadius;
     // Anything created before a later step throws (a shader the driver rejects, a limit) is freed.
     const own = <T extends { destroy(): void }>(resource: T): T => {
       this.owned.push(resource);
@@ -522,11 +530,6 @@ export class GpuNestedLayout implements StreamSolver {
 
   // ── StreamSolver / ReadbackSource ──────────────────────────────────────────
 
-  /** Leaves: the positions a readback returns (in node order). */
-  get nodeCount(): number {
-    return this.topo.leafCount;
-  }
-
   /** Rows of the slot atlas — the domain the repulsion bands cut. */
   get atlasRows(): number {
     return this.height;
@@ -542,7 +545,7 @@ export class GpuNestedLayout implements StreamSolver {
    * {@link COLLISION_STEPS} per compact tick.
    */
   get streamTicks(): number {
-    return this.organise + COLLISION_STEPS * Math.max(0, this.topo.iterations - this.organise);
+    return this.organise + COLLISION_STEPS * Math.max(0, this.iterations - this.organise);
   }
 
   /** Run `ticks` whole solve ticks, every item unsliced — for tests and one-off solves. */
@@ -573,7 +576,7 @@ export class GpuNestedLayout implements StreamSolver {
 
   /** The whole-slot range (the last row of the table): its stats refuse a non-finite readback. */
   get statsTexel(): readonly [number, number] {
-    const s = this.topo.segStart.length;
+    const s = this.segments.size - 1;
     return [s % this.segments.width, Math.floor(s / this.segments.width)];
   }
 
@@ -737,7 +740,7 @@ export class GpuNestedLayout implements StreamSolver {
       segNested: this.segNested,
       rootX: this.rootX,
       rootY: this.rootY,
-      rootRadius: this.topo.rootRadius,
+      rootRadius: this.rootRadius,
     });
   }
 
@@ -752,9 +755,9 @@ export class GpuNestedLayout implements StreamSolver {
     const { width, height, framebuffer } = this.compose;
     const pixels = this.device.readPixelsToArrayWebGL(framebuffer, { sourceWidth: width, sourceHeight: height });
     if (!(pixels instanceof Float32Array)) throw new Error("GpuNestedLayout: expected a float readback");
-    positions.set(pixels.subarray(0, 2 * this.topo.leafCount));
+    positions.set(pixels.subarray(0, 2 * this.nodeCount));
     if (discs) {
-      const from = 4 * Math.ceil(this.topo.leafCount / 2);
+      const from = 4 * Math.ceil(this.nodeCount / 2);
       discs.set(pixels.subarray(from, from + Math.min(discs.length, this.compose.extraFloats)));
     }
   }

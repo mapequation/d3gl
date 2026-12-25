@@ -323,7 +323,7 @@ export function nestedSolverBuffers(t: NestedSolverTopology): ArrayBuffer[] {
  * spread — in float64 on the CPU, as the CPU layout does (#328). O(tree size + leaves).
  */
 export function nestedSolverResult(
-  topo: NestedSolverTopology,
+  topo: Pick<NestedSolverTopology, "treeSize" | "leafCount" | "place">,
   positions: Float32Array,
   discs: Float32Array,
   initial: ArrayLike<number> | undefined,

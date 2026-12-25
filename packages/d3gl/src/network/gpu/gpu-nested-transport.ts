@@ -162,10 +162,12 @@ export function startGpuNestedLayout(
     const layout = new GpuNestedLayout(device, plan); // frees what it created if it throws
     const { follow } = opts;
     const oneFrame = !follow && (opts.onResult !== undefined || opts.stream === false);
-    const modules = solver.treeSize - solver.leafCount;
-    const discs = new Float32Array(4 * modules);
+    // What the landing needs of the prep. The callbacks below must not name `solver` or `plan`: they live as long
+    // as the solve, and would keep every array the layout has just uploaded (100 MB at 1M leaves) with them.
+    const { treeSize, leafCount, place } = solver;
+    const discs = new Float32Array(4 * (treeSize - leafCount));
     // A one-frame layout harvests into its own array: `graph.positions` stays as it is until it lands.
-    const into = oneFrame ? new Float32Array(2 * solver.leafCount) : undefined;
+    const into = oneFrame ? new Float32Array(2 * leafCount) : undefined;
     let failure: string | null = null;
     let s: GpuStream;
     try {
@@ -203,15 +205,18 @@ export function startGpuNestedLayout(
       // The final harvest has landed (in `graph.positions`, `into`, or where a follower took it): place a warm
       // start, record the boundary discs, then deliver the positions (a streamed layout's are already painted,
       // a followed one's handed over).
-      const positions = (into ?? follow?.target() ?? graph.positions).subarray(0, 2 * solver.leafCount);
-      const result = nestedSolverResult(solver, positions, discs, params.initial, params.radius === undefined);
+      const positions = (into ?? follow?.target() ?? graph.positions).subarray(0, 2 * leafCount);
+      const result = nestedSolverResult({ treeSize, leafCount, place }, positions, discs, params.initial, params.radius === undefined);
       opts.onBoundaries?.(nestedBoundaryDiscs(tree, result));
       if (opts.onResult) opts.onResult(result.positions);
       else if (oneFrame) {
         graph.positions.set(result.positions);
         onFrame();
       }
-      s.stop(); // a drag re-solves on the main thread: free the GPU resources now
+      // A drag re-solves on the main thread: free the GPU resources now, and drop the solver with them (the
+      // engine keeps this handle until the next layout).
+      stream = null;
+      s.stop();
       resolveSettled();
     }, resolveSettled);
     try {
