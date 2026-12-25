@@ -53,7 +53,8 @@ void main() {
 const GATHER_FS = /* glsl */ `\
 #version 300 es
 precision highp float;
-uniform sampler2D u_leaf_seed;   // node-order positions of every terminal leaf
+precision highp int;
+uniform sampler2D u_leaf_seed;  // node-order positions of every terminal leaf
 uniform int u_count;             // nodes
 uniform int u_width;             // slot atlas width
 layout(location = 0) out vec2 o_pos;
