@@ -4,7 +4,9 @@
 **Status:** Design, pre-implementation. Revision 2 answers the webgl-feasibility,
 numerics-correctness and engine-integration reviews; §18 records every finding and its verdict.
 Revision 3 records the maintainer's answers to the open questions (§15, all resolved) and resolves
-the issue keys that have been filed (§14).
+the issue keys that have been filed (§14). §5.2, §6.2.1 and §6.2.3-§6.2.5 were later brought in line
+with the code and the measurements of the tile pyramid (#354, PR #419) and the nested layout (#355,
+PR #423).
 **Issues:** #333 (the primitive), #184 (GPU to renderer), #124 (convergence stop), #312, #311, #297,
 #181 and #189 (later consumers), epic #106 (N8)
 **Builds on:** `docs/superpowers/specs/2026-07-02-n8-gpu-layout-design.md` (N8), and the shared force
@@ -227,17 +229,25 @@ go, not be wrapped.
 
 | Texture | Format | Channels | Written |
 |---|---|---|---|
-| `segInfo` | `rgba32ui` | `start`, `count`, `tileOrigin = ox \| oy << 16`, `rootLevel \| flags << 8` (flags: `EXACT`, `FROZEN` for k = 1, `HAS_TILE`) | once per topology |
+| `segInfo` | `rgba32ui` | `start`, `count`, `tileOrigin = ox \| oy << 16`, `rootLevel \| flags << 8 \| side << 16` (flags: `EXACT`, `FROZEN` for k = 1, `HAS_TILE`; `side` = the tile side `G_s`) | once per topology; a multilevel seed rewrites its one texel per level |
 | `segParam` | `rgba32f` | repulsion strength, centering/gravity strength, softening ε, alpha0 | once (per-segment `alpha0` supports warm/cold nested segments) |
 | `segBox` | `rgba32f` | `(maxX, maxY, −minX, −minY)`, the same packing as today's `boxTex` | per tick (range query, §6.1) |
-| `segStats` | `rgba32f` | `(Σx, Σy, Σ\|v\|, count)` → centroid and mean step | per tick (range query) |
+| `segStats` | `rgba32f` | `(Σx, Σy, Σ\|v\|, count)` → centroid and mean step; on a mass-weighted seed level `(Σm·x, Σm·y, Σ\|v\|, Σm)`; nested `(Σrad²·x, Σrad²·y, Σrad², k)` | per tick (range query) |
+
+An `EXACT` segment has no tile: its origin, root level and side are 0. The side is stored next to its
+log2 because the scatter and the traversal must round the cell centre
+`lo + (cell + 0.5) / G_s · boxSide` bit for bit alike (#251). Both convert the stored integer with
+`float(side)`. A visible power of two (`float(1 << rootLevel)`) lets ANGLE Metal's fast-math compiler
+round the expression differently in one of the two (measured in #354).
 
 Every consumer divides by `max(count, 1)`, so an empty range yields a zero centroid and a zero step,
 never NaN.
 
-Stage 2 adds `segAnchor` (`rgba32f`: anchor x, y, γ, mode; for #181/#189) and `segShape` (`rgba32f`:
-m_x, m_y, extent, scale; for nested composition). With S = 1, `segInfo`/`segParam` are still 1×1
-textures. The same shader code runs; only the segment-id lookup is constant.
+The nested layout (#355) adds two `rgba32f` textures of the same shape: `segNested` (finest collision
+sub-cell side, owner slot, 0, 0; written once) and `segExtent` (max(|x − m| + rad) in x; written by
+the composition's second range query). `segAnchor` (`rgba32f`: anchor x, y, γ, mode) is planned for
+#181/#189. With S = 1, `segInfo`/`segParam` are still 1×1 textures. The same shader code runs; only the
+segment-id lookup is constant.
 
 ### 5.3 Per-slot textures
 
@@ -365,9 +375,10 @@ full-screen pass); it is not measured. Memory: 2 chains × ≈ N/15 texels × 16
 #### 6.2.1 Tiles
 
 - Each segment with `count > exactMax` gets a square **tile** of side `G_s`, a power of two:
-  - flat: `G = chooseGrid(N)`, unchanged: `clamp(nextPow2(ceil(√N)), 16, 1024)`, so G = 1024 at
+  - a solver with one segment (the flat layout, and each multilevel seed level of `count` slots):
+    `G = chooseGrid(count)`, unchanged: `clamp(nextPow2(ceil(√count)), 16, 1024)`, so G = 1024 at
     325k;
-  - other segments: `clamp(nextPow2(ceil(√k)), 8, 1024)`.
+  - a solver with many segments: `clamp(nextPow2(ceil(√k)), 8, 1024)` for each.
 - Segments with `count ≤ exactMax` get **no tile** and use the exact loop (§6.2.4).
   - `exactMax` is a solver option. Flat keeps **4096** (today's `GPU_REPULSION_ALLPAIRS_MAX`, so the
     N ≤ 4096 all-pairs parity baseline is unchanged).
@@ -411,14 +422,25 @@ full-screen pass); it is not measured. Memory: 2 chains × ≈ N/15 texels × 16
   checked in the installed source.
 - **But the reduce pass must read level ℓ and write level ℓ+1 of the same texture.**
   - WebGL2 treats this as a **feedback loop** unless the sampled texture's
-    `TEXTURE_BASE_LEVEL`/`TEXTURE_MAX_LEVEL` exclude the attached level. This reading of the WebGL2
-    feedback-loop rule is not yet verified on a device; the first test of gpu-tile-pyramid is a
-    20-line probe that settles it.
+    `TEXTURE_BASE_LEVEL`/`TEXTURE_MAX_LEVEL` exclude the attached level. The probe in
+    `gpu-pyramid.browser.test.ts` reads level 1 with level 2 attached. It gave the same result on
+    SwiftShader and on ANGLE Metal (M1 Max) (#354):
+
+    | Read of level 1 | Result |
+    |---|---|
+    | mipmap filter, `texelFetch` lod 1 | `INVALID_OPERATION`: a feedback loop |
+    | non-mipmap filter, `texelFetch` lod 1 | no error, correct sum |
+    | raw `TEXTURE_BASE_LEVEL = TEXTURE_MAX_LEVEL = 1`, lod 0 | no error, correct sum |
+
+  - So one mip texture could work in pure luma with a non-mipmap filter. That depends on ANGLE
+    counting only the base level as sampled under such a filter, which is its reading of the WebGL2
+    rule and not a known guarantee. The test therefore logs that case and asserts the other two.
   - luma does not expose base/max level: `WEBGLTextureView` has no GL object, and sampler objects do
     not carry base/max level.
-  - A single mip texture would therefore need raw `texParameteri` calls per reduce pass through the
-    `WebGLDevice` seam, fighting luma's state tracking.
-- **Decision (maintainer, §15 Q2): packed levels in three textures, pure luma.**
+  - A single mip texture that does not rely on that reading would need raw `texParameteri` calls per
+    reduce pass through the `WebGLDevice` seam, fighting luma's state tracking.
+- **Decision (maintainer, §15 Q2): packed levels in three textures, pure luma.** The probe did not
+  change it: packed levels depend on neither route.
   - `L0` (`A × H`, `rgba32f`) holds level 0. It is the only level whose w channel, the second
     moment (#251), is read.
   - `Podd` holds levels 1, 3, 5, …: level 1 at (0,0), the rest stacked in a column to its right.
@@ -436,29 +458,51 @@ full-screen pass); it is not measured. Memory: 2 chains × ≈ N/15 texels × 16
 #### 6.2.4 Exact loop
 
 For a segment with `count ≤ exactMax`, loop `j ∈ [start, start+count)`, skip self, and use the same
-kernel. This is `repulsion-allpairs.ts` with bounds from `segInfo`. Flat with N ≤ 4096 loops
-`j = 0 … N−1` in the same order as today; the result equals today within the compiler-rounding
-tolerance of §9 (the loop bounds now come from a texture, which can change how ANGLE compiles it).
+kernel. It is a path of `repulsion.ts`, compiled in when a segment needs it. Where the bounds come from
+depends on the number of segments:
+
+- **Many segments:** `start` and `count` from `segInfo`.
+- **One segment:** `j = 0 … u_count − 1`, with the `u_count` uniform read in the loop condition.
+  `segInfo` holds the same range, but ANGLE Metal compiles a loop whose bound comes from a texture
+  fetch about 2% slower: 3.33 ms instead of 3.26 ms per draw at N = 4096 on an M1 Max (#354).
+  `repulsion-fs.test.ts` pins the uniform bound.
+
+Flat with N ≤ 4096 loops in the same order as before the segmented solver, so its result is equal
+within the compiler-rounding tolerance of §9.
 
 #### 6.2.5 Texture-unit budget
 
-The WebGL2 minimum is 16 units. Today the pyramid pass binds 13 (u_pos, u_box, 11 levels).
+The WebGL2 minimum is 16 units. Before packed levels the pyramid pass bound 13 (u_pos, u_box, 11
+levels).
+
+The counts are the samplers each program declares, vertex and fragment shader together. *Seed levels*
+means a solver compiled for a multilevel seed; it runs the graph's own level with the same programs. A
+flat solver with many segments adds slotSeg to the tile scatter (4), the repulsion (8) and the
+centering (4).
 
 | Pass | Samplers (flat → seed levels → nested) |
 |---|---|
-| Tree level 1 / level ℓ | 2 (pos, vel) / 2 |
-| Range query | 7 (tree A/B × 2 chains, segInfo, pos, vel for level-0 heads) |
-| Stop latch | 2 (segStats, latch state) |
-| Tile scatter | 3 → 4 (+ mass) → 4 (pos, segBox, segInfo, + slotSeg) |
+| Tree level 1 | 2 (pos, vel) → 3 (+ mass) → 5 (+ slotSeg, radius, segStats; vel is unused) |
+| Tree level ℓ | 2 (sums and boxes of level ℓ − 1) |
+| Range query | 7 (tree A/B × 2 chains, segInfo, pos, vel for level-0 heads) → 8 (+ mass) → 10 (+ slotSeg, radius, segStats; vel is unused) |
+| Stop latch | 2 (segStats, latch state) → 2 → no such pass |
+| Tile scatter | 3 (pos, segBox, segInfo) → 4 (+ mass) → 4 (+ slotSeg) |
 | Pyramid reduce | 1 |
-| Repulsion | 7 → 7 → 9 (pos, segInfo, segBox, segParam, L0, Podd, Peven, + slotSeg, radius) |
-| Springs (rows / hub chunks / partial gather) | rows 3 → 5 (+ weights, mass) → 6 (+ weights, v*, radius) / chunks 3 → 4 / gather 2 |
-| Centering | 3 → 4 (+ mass) → 5 (pos, segStats, segParam, + slotSeg, segAnchor) |
-| Integrate | 6 (pos, vel, force, pinned, stab, latch) → 6 → 6 (pos, v*, springs, pinned, slotSeg, segParam) |
-| Readback pack | 1 → 1 → 2 (pos, + slotOfNode) |
-| Collision (stage 2) | ~11 (pos, radius, slotSeg, segInfo, segBox, occupancy ×4, count, large list) |
+| Repulsion | 7 (pos, segInfo, segBox, segParam, L0, Podd, Peven) → 8 (+ mass) → 8 (+ slotSeg). With only the exact loop compiled, flat has 3 (pos, segInfo, segParam) |
+| Spring rows | 3 (pos, offsets, neighbors) → 5 (+ weights, mass) → 6 (+ weights, v*, radius); with hub rows 2 more (hubChunks, hubPartials) |
+| Hub chunks | 3 (pos, neighbors, hubChunks) → 4 (+ weights) → 6 (+ weights, v*, radius) |
+| Centering | 3 (pos, segStats, segParam) → 3 → no such pass (gravity is in the predictor) |
+| Integrate | 6 (pos, vel, force, pinned, stab, latch) → 6 → predictor 5 (pos, vel, force, segParam, slotSeg), integrate 5 (pos, v*, springs, segParam, slotSeg) |
+| Seed prolongation / leaf seed | none → 3 / 2 → none |
+| Position readback | 1 (pos) → 1 → composition 8 (pos, radius, slotSeg, segStats, segExtent, segNested, segInfo, slot per tree node) |
+| Collision cells | nested only: 7 (pos, radius, segBox, segNested, slotSeg, and the class of each slot and the lists of each segment) |
+| Collision counts and rounds | nested only: 4 (cell keys, binned slots, previous round, class-cell counts) |
+| Collision work items | nested only: **15** (discs, cell keys, slot classes, items, segNested, segment lists, segInfo, slotSeg, class-cell counts, their rounds ×2, sub-cell counts, their rounds ×3) |
+| Collision resolve | nested only: 6 (discs, slot classes, items, segInfo, item sums, slotSeg) |
 
-Every pass stays at or below 11. A texture-unit capability check is not needed (§6.6).
+Every flat pass stays at or below 8. Every nested pass stays at or below 10 except the collision work
+items, which use 15 of the 16 guaranteed units: that pass has room for one more texture. A texture-unit
+capability check is not needed (§6.6).
 
 ### 6.3 Chunked CSR spring rows
 
@@ -750,7 +794,7 @@ layout would not be deterministic. The GPU therefore decides it per tick:
   6. Optional **functional probe**, cached per device in a `WeakMap`: two ADD-blended points into a
      2×1 `rg32f` target, read back. It catches drivers that advertise the extensions but misbehave.
      It costs about 1 ms, once.
-  7. Texture units need no check: every pass uses ≤ 11 (§6.2.5) and WebGL2 guarantees 16.
+  7. Texture units need no check: every pass uses ≤ 15 (§6.2.5) and WebGL2 guarantees 16.
 - **Fallback with every option (PR 2a).** Today the GPU branch passes only `width`, `height`,
   `iterations`, `force` and `moduleTopology` to `startGpuLayout` (`network.ts:1388-1394`), never sets
   `lodStreaming`, and has no `onLODTree`. So after a fallback the worker neither honours `multilevel`
@@ -1033,7 +1077,7 @@ gathers.
     - then `extent_p = max(|x − m_p| + rad)` and `scale_p = 0.92 · R_p / extent_p`.
   - Pass d writes every slot whose parent sits at depth d−1:
     `C_c = C_p + (x_c − m_p) · scale_p` and `R_c = rad_c · scale_p`. The parent's
-    `(C_p, R_p)` is read from `world[ownerSlot(p)]`, where `ownerSlot` is in `segInfo`.
+    `(C_p, R_p)` is read from `world[ownerSlot(p)]`, where `ownerSlot` is in `segNested`.
   - `world` (`rgba32f`) ping-pongs per pass: each pass copies the untouched slots across, which
     avoids a read/write feedback loop.
   - Then the pack pass (with `slotOfNode`) produces the leaves in node order.
@@ -1245,7 +1289,7 @@ Browser tests (`pnpm --filter @mapequation/d3gl test:browser <path>`):
     segment's `segStats` within the combined bound of both add trees;
   - writing packed level ℓ leaves levels ℓ ± 2 in the same texture bitwise unchanged (the clear
     rule, §6);
-  - the feedback-loop probe that settles §6.2.3.
+  - the feedback-loop probe of §6.2.3.
 - **T4 CPU/GPU parity**:
   - repulsion per node vs exact all-pairs per segment within today's tolerance;
   - springs on a star with a 10,721-degree hub (web-NotreDame's maximum), in an asymmetric layout:
