@@ -157,6 +157,7 @@ per-file timeout. Every at-scale leg below now asserts. When you add a guard, ad
 | `pushLayers()` vector view | Canvas + **WebGL** | `map/push-layers-perf.browser.test.ts` | 20k geo polygons | `PERF_BROWSER_N` (max 120k) |
 | geo polygons + clip, per-frame | **WebGL** | `map/geo-sweep-perf.browser.test.ts` | 30k polygons | `PERF_BROWSER_N` (max 200k) |
 | geo polygons + clip, retained DOM | SVG | same file, SVG describe block | 20k polygons | `PERF_BROWSER_N` (max 60k) |
+| **globe rotation**, drag and wheel (#290): events alone re-project and paint nothing; a frame streams each visible feature once, runs each accessor once and paints once (not once per layer), the backend holds no old geometry of a layer already rebuilt, and `onRotate` is told once; the release draws the last rotation at once, equal to a fresh map's | Canvas + SVG + **WebGL** | `map/geo-rotation-perf.browser.test.ts` | 200 polygons | ✗ counts |
 
 **Known holes, tracked:** the at-scale legs drive **backends**, not engines, so the layer above the
 backend seam (accessors, lane emit, LOD integration) is only covered at N ≤ 5000 (#263).
@@ -838,7 +839,16 @@ backend sees it. Consequences to keep in mind:
   | one push, backend still holding the old layers | 110 MB | 114 MB | 123 MB | 123 MB |
   | `replaceLayers()` | 92 MB | 95 MB | 107 MB | 107 MB |
 
-  The release itself takes no measurable time (95 ms a frame on Canvas and 170 ms on SVG, with or without it).
+  The same for a rotating globe, 200k vertices in 4 layers (forced GC, precise heap counters; at rest
+  the map holds 75 MB, on WebGL 123 MB with its CPU-side copies):
+
+  | | Canvas | WebGL | SVG |
+  |---|---|---|---|
+  | push after each layer (before #290) | 94 MB | 144 MB | 94 MB |
+  | one push, backend still holding the old layers | 149 MB | 197 MB | 149 MB |
+  | `replaceLayers()` | 76 MB | 76 MB | 76 MB |
+
+  The release itself takes no measurable time (95 ms a network frame on Canvas and 170 ms on SVG, with or without it).
 
 ## Continuous input draws once per animation frame (#367)
 
@@ -865,8 +875,23 @@ correct:
   source is the `dblclick`), a subclass's own rAF loop (a position transition, a force-drag tick) and a
   gesture's `end` call `flushFrame()`, which draws what is pending right now instead of a frame late.
 - **Withdraw a request whose state is gone** (`withdrawRedraw()`, e.g. a halted layout's streamed frame).
-- Guards: `map/zoom-coalesce.browser.test.ts` (base engine), `network/__tests__/network-input-coalesce.browser.test.ts`
-  (WebGL/Canvas/SVG) and the ≈1M per-frame guard `network-input-coalesce-perf.browser.test.ts`.
+- **A globe's rotation re-projects in its frame (#290)**: the drag and wheel handlers only move the projection,
+  and `GeoMap.drawFrame()` rebuilds the visible layers, O(their vertices), then pushes once, through
+  `replaceLayers()` (why, and what it saves in memory: "What the Scene hands out is SHARED"). One frame, projection to submitted draw (M1 Max under
+  load, headless Chromium, 960×600, one layer of filled and stroked 50-vertex polygons over the whole sphere,
+  median of 7):
+
+  | vertices | Canvas | WebGL | SVG |
+  |---|---|---|---|
+  | 10k | 7 ms | 6 ms | 6 ms |
+  | 50k | 22 ms | 23 ms | 27 ms |
+  | 200k | 76 ms | 90 ms | 112 ms |
+
+  So a frame passes 16 ms at roughly 30k vertices; `hideOnInteraction` is what keeps a denser layer out of it.
+  Before #290, 8 moves in a frame cost 8 of these, and the 50k vertices split over 4 layers cost 42 ms (WebGL)
+  and 46 ms (SVG) per move, where one push costs 25 and 28.
+- Guards: `map/zoom-coalesce.browser.test.ts` (base engine), `map/geo-rotation-perf.browser.test.ts` (globe),
+  `network/__tests__/network-input-coalesce.browser.test.ts` (WebGL/Canvas/SVG) and the ≈1M per-frame guard `network-input-coalesce-perf.browser.test.ts`.
 
 - **A hover change on Canvas/SVG repaints only the overlay slot (#519)**, never the scene: the engine hands
   hover/`highlight()` overlays to `Backend.setOverlays` (not `setLayers`) and calls `renderOverlays()`. Canvas

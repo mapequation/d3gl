@@ -48,6 +48,77 @@ describe("geoMap projections + rotation", () => {
     map.destroy();
   });
 
+  it("disableInteraction() mid-gesture draws the last rotation with every layer back (#290)", async () => {
+    const globe = async (rotation: [number, number, number]) => {
+      const host = mount();
+      const projection = geoOrthographic().fitSize([200, 200], sphere).rotate(rotation);
+      const map = geoMap(host, { width: 200, height: 200, projection, backend: "canvas" });
+      await map.whenReady();
+      map.layer("land", [land()], { fill: "rgb(0,128,0)" });
+      map.layer("dense", [land()], { stroke: "rgb(0,0,200)", hideOnInteraction: true });
+      return { host, map, projection };
+    };
+    const { host, map, projection } = await globe([0, 0, 0]);
+    const told: [number, number, number][] = [];
+    map.enableRotation({ onRotate: (r) => told.push(r) });
+    const r = host.getBoundingClientRect();
+    host.dispatchEvent(new PointerEvent("pointerdown", { clientX: r.left + 100, clientY: r.top + 100, bubbles: true }));
+    host.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + 140, clientY: r.top + 110, bubbles: true }));
+    map.disableInteraction();
+
+    expect(told).toHaveLength(1);
+    expect(told[0]?.[0]).toBeCloseTo(projection.rotate()[0], 9);
+    expect(projection.rotate()[0]).not.toBe(0);
+    const fresh = await globe(projection.rotate());
+    expect(map.toSVG()).toBe(fresh.map.toSVG());
+    fresh.map.destroy();
+    map.destroy();
+  });
+
+  it("a move the projection cannot invert keeps the last rotation (#290)", async () => {
+    const host = mount();
+    const projection = geoOrthographic().fitSize([200, 200], sphere);
+    // The stock orthographic inverse clamps outside the globe; others return null there.
+    const invert = projection.invert;
+    projection.invert = (p) => (Math.hypot(p[0] - 100, p[1] - 100) <= 100 ? invert?.(p) ?? null : null);
+    const map = geoMap(host, { width: 200, height: 200, projection, backend: "canvas" });
+    await map.whenReady();
+    map.layer("land", [land()], { fill: "rgb(0,128,0)" });
+    const told: { told: number; drawn: number }[] = [];
+    map.enableRotation({ onRotate: (r) => told.push({ told: r[0], drawn: projection.rotate()[0] }) });
+    const r = host.getBoundingClientRect();
+    const pointer = (type: string, x: number, y: number) =>
+      host.dispatchEvent(new PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, bubbles: true }));
+    pointer("pointerdown", 100, 100);
+    pointer("pointermove", 120, 100);
+    const rotation = projection.rotate()[0];
+    expect(rotation).toBeGreaterThan(1);
+    pointer("pointermove", 400, 10);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(told).toEqual([{ told: expect.closeTo(rotation, 9), drawn: expect.closeTo(rotation, 9) }]);
+
+    pointer("pointermove", 400, 10);
+    pointer("pointerup", 400, 10);
+    expect(projection.rotate()[0]).toBeCloseTo(rotation, 9); // the release draws it too
+    map.destroy();
+  });
+
+  it("an accessor that throws while the layers are rebuilt leaves every layer drawn (#290)", async () => {
+    const host = mount();
+    const map = geoMap(host, { width: 200, height: 200, projection: geoEquirectangular().fitSize([200, 200], sphere), backend: "svg" });
+    await map.whenReady();
+    let broken = false;
+    map.layer("land", [land()], { fill: "rgb(0,128,0)" });
+    map.layer("broken", [land()], { fill: () => { if (broken) throw new Error("no colour"); return "rgb(0,0,200)"; } });
+    map.layer("last", [land()], { fill: "rgb(200,0,0)" });
+    broken = true;
+    expect(() => map.setProjection(geoOrthographic().fitSize([200, 200], sphere))).toThrow("no colour");
+    const svg = map.toSVG();
+    expect(svg).toContain("rgba(0, 128, 0, 1.0000)");
+    expect(svg).toContain("rgba(200, 0, 0, 1.0000)");
+    map.destroy();
+  });
+
   it("destroy() detaches rotation listeners (no events on a destroyed engine)", async () => {
     const host = mount();
     const map = geoMap(host, { width: 200, height: 200, projection: geoOrthographic().fitSize([200, 200], sphere), backend: "canvas" });
