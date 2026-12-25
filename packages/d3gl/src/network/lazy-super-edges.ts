@@ -40,7 +40,7 @@ import type { CSR, NetworkGraph } from "./graph.js";
 import type { LODTree } from "./lod.js";
 import { PairIndex } from "./pair-index.js";
 import { incidenceArrays, rowOf, type IncidenceArrays, type SpatialRows } from "./spatial-rows.js";
-import { makeSuperEdgesScratch, superEdgeBatches, type SuperEdgeStyleResolved, type SuperEdgesData, type SuperEdgesScratch } from "./glyphs.js";
+import { makeSuperEdgesScratch, offScreen, superEdgeBatches, type SuperEdgeStyleResolved, type SuperEdgesData, type SuperEdgesScratch } from "./glyphs.js";
 
 /**
  * Per-incidence weight and direction for the graph's undirected CSR (#343), parallel to
@@ -724,12 +724,8 @@ export function lazySuperEdges(
     }
     out.pairedRows[paired++] = len - 1;
   };
-  const offScreen = (h: number): boolean => {
-    const x = tree.cx[h] ?? 0;
-    const y = tree.cy[h] ?? 0;
-    return x < view.minX || x > view.maxX || y < view.minY || y > view.maxY;
-  };
 
+  const { cx, cy } = tree;
   for (let i = 0; i < kept.length; i++) {
     const g = kept[i] ?? 0;
     let row = keptRow[i] ?? -1;
@@ -756,7 +752,7 @@ export function lazySuperEdges(
         } else if (g < h) {
           push(g, h, sc.entOut[e] ?? 0);
         }
-      } else if (offScreen(h)) {
+      } else if (offScreen(cx[h] ?? 0, cy[h] ?? 0, view)) {
         // Toward an off-screen cover (culled, or a glyph at the edge declutter dropped): drawn from g.
         if (dir & HAS_OUT) push(g, h, sc.entOut[e] ?? 0);
         if (dir & HAS_IN) push(h, g, sc.entIn[e] ?? 0);
