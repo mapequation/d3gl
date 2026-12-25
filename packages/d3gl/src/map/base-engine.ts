@@ -953,9 +953,9 @@ export abstract class BaseEngine {
    *  one layer's at a time (#290). The push runs even if `build` throws, so a throw does not leave the backend
    *  empty. Nothing is painted, so the last frame stays on screen until the caller paints ({@link paintLayers},
    *  or {@link render}). Returns false when the push is withheld and there is nothing to paint: the "auto"
-   *  placeholder then holds no layers, as {@link skipPlaceholderPaint} means it to at that size, so its last
-   *  frame stays on screen but anything that repaints it, and an export, is blank until the next backend
-   *  installs. */
+   *  placeholder then holds no layers, as {@link skipPlaceholderPaint} means it to at that size. Its last frame
+   *  stays on screen, but a repaint or an export shows no layers until a push goes through, at the latest when
+   *  the next backend installs. */
   protected replaceLayers(build: () => void): boolean {
     this.handle?.backend.setLayers([]);
     let pushed = false;
