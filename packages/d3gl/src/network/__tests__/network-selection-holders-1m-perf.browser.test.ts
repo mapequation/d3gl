@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { network, type Network } from "../network.js";
 import { buildGraph } from "../graph.js";
-import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
+import { perfBudget, perfN, perfRealGpu } from "../../__tests__/perf-budget.js";
 import { GlBufferSpy, perfHost, sweepFrames, zoomSteps } from "../../__tests__/engine-sweep.js";
 import { WebGLBackend } from "../../webgl/webgl-backend.js";
 import type { InstancedLayer } from "../../core/index.js";
@@ -10,14 +10,17 @@ import type { InstancedLayer } from "../../core/index.js";
  * Per-frame guard for the holders of an LOD selection (#538, docs/agents/performance.md) at ≈1M nodes, LOD on.
  * A selected node collapsed into a module the cut draws rings that module faintly and keeps it undimmed. The
  * holders (every strict ancestor of a selected node) are marked once per selection or tree change; a frame
- * reads one flag per frontier glyph, in the node `selected` flags and in the highlight lane's visible set.
+ * reads one flag per frontier glyph, in the node `selected` flags and in the highlight lane's visible set. The
+ * same bytes keep whether a glyph is selected itself or through an ancestor (#162), asked once per glyph and
+ * selection (#540).
  *
  * A module tree (two levels of square blocks, as Infomap gives a grid), every 97th node selected, two legs on one
  * engine (#287), each beside the same sweep with nothing selected:
  *   1. **Modules drawn** — zoomed out over the module cut with declutter: the frames really draw faint rings.
  *   2. **≈N visible** — `expandPx` ≈ 0 and no declutter, so the cut draws every leaf (the whole grid in view):
  *      the frontier the flag reads run over is ≈ N, the case the per-frame rule says LOD must not be let off.
- * Asserted: the holders are never re-marked by a frame (the signature: one marking per selection), no GPU buffer
+ * Asserted: the holders are never re-marked by a frame (the signature: one marking per selection), the selection
+ * adds no `Map` write to a frame, no GPU buffer
  * created or destroyed, a per-frame upload the selection grows by at most one ring instance per drawn glyph,
  * and a frame ceiling per leg. LOD off has no holders (every node is drawn): `network-selection-sweep-1m-perf`
  * covers that state.
@@ -35,17 +38,20 @@ const SELECTED = Array.from({ length: Math.ceil(N / 97) }, (_, i) => i * 97);
 const OUT_STEPS = zoomSteps(W, H, [0.1, 0.2, 0.4, 0.8]).map((t) => centred(t.k));
 /** The whole grid in view at 1.28 px a leaf: with 0.5 px leaves every one clears its neighbours. */
 const ALL_STEPS = [centred(1280 / (COLS * SPACING))];
+/** Best of 3 for the frame that draws the whole graph. */
+const ALL_REPS = 3;
 
 /** Per-frame upload a selection may add per drawn glyph: 2× the ring overlay's 24-byte instance. Deterministic. */
 const RING_BYTES_PER_GLYPH = 48;
-// Measured on an M1 Max under a load average of 20-30 (local headless Chromium, best of 3 for the modules leg):
-// the modules leg ≈7 ms (≈4 ms with nothing selected), its frontier screen-bounded (≈10k glyphs); the
-// all-leaves leg 0.55-0.75 s at 1M drawn (0.11 s with nothing selected: a selection's existing per-frame
-// ancestor walk, #162, is most of that; the holders' flag reads measured +12 ms of it, interleaved). Ceilings
-// ≈5× those, with the all-leaves one linear in N: they catch an order-of-magnitude regression; the holders'
-// own signature (never re-marked by a frame) is the count above.
+// Measured on an M1 Max (local headless Chromium, best of 3): the modules leg ≈7 ms under a load average of
+// 20-30, its frontier screen-bounded; the all-leaves leg 95 ms at 1M drawn, 78 ms with nothing selected
+// (477 ms while each emit kept the ancestor walks' answers in a Map, #540). The ceilings are generous, with the
+// all-leaves one linear in N: they catch an order-of-magnitude regression; the signatures are the counts
+// (flags never started over by a frame, no Map write).
 const FRAME_MS_MODULES = perfBudget(40);
-const FRAME_MS_ALL = perfBudget(200 + (3000 * N) / 1_000_000);
+const FRAME_MS_ALL = perfBudget(200 + (600 * N) / 1_000_000);
+/** A selected all-leaves frame against an unselected one: measured 1.2×, and 6× before #540. Hardware GPU only. */
+const SELECTED_RATIO = 2;
 
 function centred(k: number): { k: number; x: number; y: number } {
   const c = (COLS * SPACING) / 2;
@@ -144,6 +150,24 @@ describe(`network() LOD selection holders (#538) at N=${N.toLocaleString()}`, ()
   const legs: Record<"modulesNone" | "modulesSelected" | "allNone" | "allSelected", Leg> = {} as never;
   let holderBuildsInSweeps = -1;
   let holders = 0;
+  /** `Map` writes in one all-leaves frame, with nothing selected and with the selection (#540). */
+  const mapWrites = { none: -1, selected: -1 };
+
+  /** The `Map` writes `frame` makes, by any map: counted in a frame of its own, outside the timed sweeps. */
+  const countMapWrites = (frame: () => void): number => {
+    const set = Map.prototype.set;
+    let writes = 0;
+    Map.prototype.set = function <K, V>(this: Map<K, V>, key: K, value: V): Map<K, V> {
+      writes++;
+      return set.call(this, key, value);
+    };
+    try {
+      frame();
+    } finally {
+      Map.prototype.set = set;
+    }
+    return writes;
+  };
 
   const run = (steps: typeof OUT_STEPS, reps = 3): Leg => {
     rings.reset();
@@ -179,11 +203,13 @@ describe(`network() LOD selection holders (#538) at N=${N.toLocaleString()}`, ()
     net.select("nodes", null);
     net.style({ nodeRadius: 0.5 }).lod({ modules, expandPx: 1e-6, maxAggregateRadius: 24, declutter: false });
     run(ALL_STEPS, 1);
-    legs.allNone = run(ALL_STEPS, 1);
+    legs.allNone = run(ALL_STEPS, ALL_REPS);
+    mapWrites.none = countMapWrites(() => run(ALL_STEPS, 1));
     net.select("nodes", SELECTED);
     builds = net.holderStats.builds;
     run(ALL_STEPS, 1);
-    legs.allSelected = run(ALL_STEPS, 1);
+    legs.allSelected = run(ALL_STEPS, ALL_REPS);
+    mapWrites.selected = countMapWrites(() => run(ALL_STEPS, 1));
     holderBuildsInSweeps += net.holderStats.builds - builds;
     for (const [name, l] of Object.entries(legs))
       console.log(`  ${name}: worst ${l.worstFrameMs.toFixed(2)} ms, ${(l.uploaded / l.frames / 1024).toFixed(0)} KB/frame, frontier ${l.nodes.toLocaleString()}, ${l.faint} faint rings, buffers +${l.created}/-${l.deleted}`);
@@ -206,6 +232,10 @@ describe(`network() LOD selection holders (#538) at N=${N.toLocaleString()}`, ()
     expect(holderBuildsInSweeps).toBe(0);
   });
 
+  it("a frame's selection reads write no Map, with ≈N drawn (#540)", () => {
+    expect(mapWrites.selected - mapWrites.none, "Map writes the selection adds to a frame").toBe(0);
+  });
+
   it("a frame churns no buffer, and the faint rings add O(drawn) bytes", () => {
     for (const [name, sel, none] of [["modules", legs.modulesSelected, legs.modulesNone], ["all leaves", legs.allSelected, legs.allNone]] as const) {
       expect(sel.created, `${name}: GPU buffers created in the selected sweep`).toBe(0);
@@ -219,5 +249,6 @@ describe(`network() LOD selection holders (#538) at N=${N.toLocaleString()}`, ()
   it("frames stay under their ceilings", () => {
     expect(legs.modulesSelected.worstFrameMs, `modules leg, ${SELECTED.length.toLocaleString()} selected: worst frame`).toBeLessThan(FRAME_MS_MODULES);
     expect(legs.allSelected.worstFrameMs, `all leaves (${legs.allSelected.nodes.toLocaleString()} drawn), ${SELECTED.length.toLocaleString()} selected: worst frame`).toBeLessThan(FRAME_MS_ALL);
+    if (perfRealGpu) expect(legs.allSelected.worstFrameMs / legs.allNone.worstFrameMs, "all leaves: the selected frame against the unselected one").toBeLessThan(SELECTED_RATIO);
   });
 });
