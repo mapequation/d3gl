@@ -138,6 +138,16 @@ import { GeoMap } from "@mapequation/d3gl/react";
 <GeoMap width={720} height={380} projection={projection} backend="auto" onReady={(map) => { /* … */ }} />
 ```
 
+`<GeoMap>` and `<Plot>` also take `onContextUnrestored`, called when
+[the browser takes the GPU away](#when-the-browser-takes-the-gpu-away) and does not give it back. To switch
+to Canvas from it, change the `backend` prop:
+
+```tsx
+const [backend, setBackend] = useState<BackendType>("webgl");
+
+<GeoMap projection={projection} backend={backend} onContextUnrestored={() => setBackend("canvas")} />
+```
+
 ## Exporting
 
 `toSVG()` works on **every** backend and always serializes the current view — you do not need to
