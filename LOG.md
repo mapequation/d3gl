@@ -392,8 +392,8 @@ fences the frame, and harvests with `getBufferSubData` once that fence has signa
   render cost: a hidden tab pauses rAF, and a long task delays it. Taken at face value, one such gap once
   held the layout's repaints back for as long again. So `RepaintThrottle` does not sample across a
   `visibilitychange` or an idle resume, and it uses the smaller of the last two stall samples: a real GPU
-  cost repeats after every repaint, and a one-off gap does not. It also forgets the stalls measured before
-  the pause (#396): a drag that resumed the layout once waited 4-9 s for its first repaint because of the
+  cost repeats after every repaint, and a one-off gap does not. It also forgets the repaint costs measured
+  before the pause, stalls and main-thread time (#396): a drag that resumed the layout once waited 4-9 s for its first repaint because of the
   fit-view frames before it (SwiftShader, 100k nodes).
 - **The stats a copy carries must describe the positions it copies.** The harvest refuses a non-finite
   layout by checking the reductions' stats before it touches `graph.positions`. Those stats come from the

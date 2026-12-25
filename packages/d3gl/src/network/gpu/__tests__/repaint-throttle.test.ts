@@ -117,6 +117,17 @@ describe("RepaintThrottle (#352)", () => {
     expect(d.throttle.intervalMs).toBeGreaterThan(2 * STALL - 1e-6);
   });
 
+  it("a resumed loop starts at the floor, not at the last repaint's main-thread time (#396)", () => {
+    const d = new Driver();
+    d.untilRepaint(10_000, 1000); // the last run's repaint: 1 s of main thread
+    expect(d.throttle.intervalMs).toBe(2000);
+    d.throttle.pause();
+    expect(d.throttle.intervalMs).toBe(MIN_FRAME_MS);
+    // The new run's first repaint is as slow: its cost counts from that repaint on.
+    expect(d.untilRepaint(10_000, 1000) * FRAME).toBeLessThanOrEqual(MIN_FRAME_MS + FRAME);
+    expect(d.throttle.intervalMs).toBe(2000);
+  });
+
   it("a resumed loop does not time its copies by the last run's copy latency (#396)", () => {
     const t = new RepaintThrottle();
     t.beginFrame(0, FRAME);

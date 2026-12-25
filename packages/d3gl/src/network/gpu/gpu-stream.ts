@@ -1115,7 +1115,7 @@ export class GpuStream {
     if (this.looping || this.stopped) return;
     this.looping = true;
     this.budget.resume();
-    this.throttle.pause(); // the idle gap is not a stall, and the last run's stalls are not this one's (#396)
+    this.throttle.pause(); // the idle gap is not a stall, and the last run's costs are not this one's (#396)
     this.raf = requestAnimationFrame(this.frame);
   }
 
