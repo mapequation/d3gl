@@ -17,7 +17,8 @@
  *   does not scale with N.
  * - **The click's one-off listing and issue:** the run's program list and the compile's issue (inside
  *   `layout()`'s task for the flat layout, once the prep is back for the nested one) stay under `c0 + c1·N`:
- *   the flat list reads the graph's degrees (O(nodes), no allocation), the nested one counts the plan's links.
+ *   the flat list reads the graph's degrees (O(nodes), no allocation), the nested one takes its variant from the
+ *   springs' rows the prep worker built (O(1)).
  *
  * The headless shell (SwiftShader) has no `KHR_parallel_shader_compile`, so the extension is faked
  * (`_parallel-compile.ts`) and held until the frames are measured; the real compile is measured on hardware (the
