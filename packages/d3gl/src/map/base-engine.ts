@@ -53,7 +53,7 @@ export interface HoverHit {
  *  stored datum-erased in the engine's registry via the {@link BaseEngine.registerInstancedLane} overload. */
 export interface InstancedLaneEntry<D = unknown> {
   lane: InstancedLane;
-  /** The instanced layer names this lane emits — cleared then re-added in this order each emit (draw order). */
+  /** Every instanced layer name this lane may emit; one an emit leaves out is removed from the backend. */
   layerNames: readonly string[];
   /** Re-select + re-emit on every setTransform (zoom-dependent: LOD cut / declutter). Static lanes emit once at register. */
   dynamic: boolean;
@@ -353,9 +353,8 @@ export abstract class BaseEngine {
   protected ptSpecs = new Map<string, PassThroughSpec>();
   /** Instanced selection lanes (#108-B): drives re-emit on setTransform; resolves picks. */
   protected instancedLanes = new Map<string, InstancedLaneEntry>();
-  /** Per-lane name-set from its last emit — lets {@link emitInstancedLane} keep the update-in-place
-   *  fast path only while the present-layer set is unchanged, and re-add in emit order on a change
-   *  (so a reappearing layer can't be appended out of draw order — the backend draws in insertion order). */
+  /** The layers each lane has on the live backend, in emit order — {@link emitInstancedLane} restores the
+   *  draw order when a lane's set changes, and only then. Emptied when a new backend is installed. */
   private laneEmittedNames = new Map<string, Set<string>>();
   /** Per-layer id → datum index, maintained incrementally so an append's duplicate-id
    *  check stays O(new) (not O(total)/batch) AND so pick()/restyle resolve a datum
@@ -688,6 +687,7 @@ export abstract class BaseEngine {
     const backend = this.handle?.backend;
     if (entry && backend?.removeInstancedLayer) for (const n of entry.layerNames) backend.removeInstancedLayer(n);
     this.instancedLanes.delete(name);
+    this.laneEmittedNames.delete(name);
   }
 
   /**
@@ -696,7 +696,8 @@ export abstract class BaseEngine {
    * For each emitted layer: use `backend.updateInstancedLayer` (update-in-place, no GPU
    * teardown) when available; otherwise fall back to `setInstancedLayer` (destroy+recreate).
    * Layers that were in `entry.layerNames` but are NOT in this frame's emit (a layer that
-   * disappears mid-session) are removed with `removeInstancedLayer`.
+   * disappears mid-session) are removed with `removeInstancedLayer`. The backend appends a layer it did
+   * not have, so a change of the lane's set also restores the draw order ({@link instancedDrawOrder}).
    */
   protected emitInstancedLane(name: string): void {
     const entry = this.instancedLanes.get(name);
@@ -707,36 +708,33 @@ export abstract class BaseEngine {
     const emittedNames = new Set<string>();
     for (const layer of emitted) emittedNames.add(layer.name);
 
-    // The WebGL backend draws instanced layers in insertion order, so draw order == emit order.
-    // Updating in place preserves each layer's slot — correct ONLY while the present-layer set is
-    // unchanged (the per-frame zoom/pan case). When a layer appears or disappears (e.g. network
-    // arrows toggling across an LOD cut), a reappearing layer would be appended last and drawn on
-    // top of layers that should sit above it — so on ANY set change, clear this lane's layers and
-    // re-add in emit order to re-establish the canonical z-order — or, where the backend can reorder, keep
-    // the persisting layers and reorder them. (Set-stable ⇒ in-place, the perf-critical path: zero
-    // teardown, no order drift.)
+    // Set-stable (the per-frame zoom/pan case) ⇒ every layer keeps its slot: no removal, no reordering.
     const prev = this.laneEmittedNames.get(name);
     const sameSet = prev != null && prev.size === emittedNames.size && [...emittedNames].every((n) => prev.has(n));
-    if (sameSet) {
-      for (const layer of emitted) {
-        if (backend.updateInstancedLayer) backend.updateInstancedLayer(layer);
-        else backend.setInstancedLayer(layer);
-      }
-    } else if (prev != null && backend.updateInstancedLayer && backend.orderInstancedLayers) {
-      // The set changed: drop the vanished layers, update the persisting ones in place (their uploaded data
-      // stays — the leaf links' resident edge tables, #447), add the new ones, then restore the emit order.
-      for (const n of entry.layerNames) if (!emittedNames.has(n)) backend.removeInstancedLayer?.(n);
-      for (const layer of emitted) {
-        if (prev.has(layer.name)) backend.updateInstancedLayer(layer);
-        else backend.setInstancedLayer(layer);
-      }
-      backend.orderInstancedLayers(emitted.map((l) => l.name));
-    } else {
-      for (const n of entry.layerNames) backend.removeInstancedLayer?.(n);
-      for (const layer of emitted) backend.setInstancedLayer(layer);
+    if (!sameSet) for (const n of entry.layerNames) if (!emittedNames.has(n)) backend.removeInstancedLayer?.(n);
+    // Persisting layers keep their uploaded data (the leaf links' resident edge tables, #447).
+    for (const layer of emitted) {
+      if (backend.updateInstancedLayer) backend.updateInstancedLayer(layer);
+      else backend.setInstancedLayer(layer);
     }
-    this.laneEmittedNames.set(name, emittedNames);
+    if (!sameSet) {
+      this.laneEmittedNames.set(name, emittedNames);
+      backend.orderInstancedLayers?.(this.instancedDrawOrder());
+    }
     this.onInstancedLaneEmitted(name); // re-apply shader-highlight uniforms a fresh setInstancedLayer reset (#162)
+  }
+
+  /** Every lane's layers in draw order, each lane's in its emit order: the lanes in registration order, then
+   *  the highlight lanes on top — as {@link pushRenderLayers} orders the Scene's layers and highlights. */
+  private instancedDrawOrder(): string[] {
+    const highlightLanes = new Set<string>();
+    for (const e of this.instancedLanes.values()) if (e.interactive) highlightLanes.add(e.interactive.highlightLane);
+    const base: string[] = [];
+    const highlights: string[] = [];
+    for (const lane of this.instancedLanes.keys()) {
+      (highlightLanes.has(lane) ? highlights : base).push(...(this.laneEmittedNames.get(lane) ?? []));
+    }
+    return [...base, ...highlights];
   }
 
   /** Selected ids for an instanced-lane layer (#105 N7c-2) — read by a lane's companion highlight
@@ -2813,12 +2811,15 @@ export abstract class BaseEngine {
     if (old) this.unwatchContext(old.element);
     if (old && old.element !== this.host) old.element.remove();
     this.handle = next;
+    this.laneEmittedNames.clear(); // the new backend holds no instanced layers yet
     this.currentBackend = type;
     this.clearRestoreTimer(); // a loss on the outgoing backend is moot now
     this.watchContext(next.element);
     // Lost while it was built or waiting to install (an in-flight swap, the "auto" upgrade): its loss event
     // fired before the engine listened, so start the wait now (#599).
     if (next.backend.contextLost) this.startRestoreWait();
+    // Likewise a setSize during the build reached only the outgoing backend (#307).
+    next.backend.resize(this.width, this.height);
     // #273: the same withhold as pushLayers(), for the install that CREATES the placeholder —
     // `setBackend("auto")` on an engine that already carries a large scene. The placeholder is
     // left correctly sized but blank; the WebGL install right after runs this with

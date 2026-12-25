@@ -96,4 +96,26 @@ describe("network LOD leaf links render as LOD off (#447)", () => {
       }
     });
   }
+
+  it("keeps the selection rings over the links when LOD is switched on one engine (#452)", async () => {
+    const c = CASES[0]!;
+    const fresh = await frame(c, false, [3, 14]);
+    const el = host();
+    const net = network(el, { width: W, height: H, backend: "webgl" });
+    await net.whenReady();
+    const { graph, positions, modules } = fixture(c.directed);
+    net.data(graph).style({ directed: c.directed, nodeRadius: 4, linkWidth: 2, ...c.style }).layout({ backend: "positions", positions });
+    net.interactive({ selectable: true });
+    const order = (): string[] => [...(net as any).handle.backend.instanced.keys()];
+    for (const lod of [false, true, false, true, false]) {
+      net.lod(lod ? { modules, expandPx: 1 } : false);
+      net.setTransform({ k: 1, x: 0, y: 0 });
+      net.select("nodes", [3, 14]);
+      const png = net.render().toPNG();
+      expect(order().at(-1), `LOD ${lod ? "on" : "off"}: ${order().join(", ")}`).toBe("network-highlight:ring");
+      expect(png === fresh, `LOD ${lod ? "on" : "off"}: the frame differs from a fresh engine's`).toBe(true);
+    }
+    net.destroy();
+    el.remove();
+  });
 });

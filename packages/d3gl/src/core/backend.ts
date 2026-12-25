@@ -534,7 +534,8 @@ export interface Backend {
   /**
    * Move the named instanced layers, in this order, after every other instanced layer (the draw order), with
    * no GPU work — so a lane whose set of layers changed keeps the ones that persist (and their uploaded data)
-   * rather than recreating them to re-establish its order. Optional; without it the engine recreates the lane's layers.
+   * rather than recreating them to re-establish the order. Names the backend does not hold are skipped. A backend
+   * with {@link setInstancedLayer} needs it too: a new layer is appended, and nothing else moves it into place.
    */
   orderInstancedLayers?(names: readonly string[]): void;
   /**
