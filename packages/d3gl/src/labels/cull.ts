@@ -127,6 +127,11 @@ function writeExtents(box: LabelBox, out: Float64Array): number {
  *  one call, never retained, so it costs no allocation and can't be observed across calls. */
 const EXTENTS = new Float64Array(4);
 
+/** An extent's start as a percentage of its length: how far the element is shifted from the anchor. */
+function shiftPct(lo: number, hi: number): number {
+  return hi > lo ? (lo / (hi - lo)) * 100 : 0;
+}
+
 /**
  * The CSS transform that renders a label in the box {@link labelGeometry} culls against, applied
  * to an element whose top-left corner is at the anchor (with `transform-origin` at that point). Derived
@@ -134,21 +139,18 @@ const EXTENTS = new Float64Array(4);
  * `translate` of `lx0/width` — 0% / −50% / −100% for `start` / `middle` / `end`, and likewise
  * 0% / −50% vertically. Returns `""` for the default top-left box, so a caller's own `transform`
  * still applies there (back-compatible).
+ *
+ * The overlay knows where the text sits in its elements, so it passes `centredTop`: the px from the
+ * anchor to the top of a vertically centred element, used instead of −50%. It moves a plain label by
+ * that itself, so only an oriented one, whose shift must turn with it, gets it here (#578).
  */
-export function labelTransform(box: LabelBox): string {
+export function labelTransform(box: LabelBox, centredTop?: number): string {
   const rot = writeExtents(box, EXTENTS);
-  const lx0 = EXTENTS[0] ?? 0;
-  const lx1 = EXTENTS[1] ?? 0;
-  const ly0 = EXTENTS[2] ?? 0;
-  const ly1 = EXTENTS[3] ?? 0;
-  const w = lx1 - lx0;
-  const h = ly1 - ly0;
-  const txPct = w > 0 ? (lx0 / w) * 100 : 0;
-  const tyPct = h > 0 ? (ly0 / h) * 100 : 0;
-  if (box.rotation === undefined) {
-    return txPct === 0 && tyPct === 0 ? "" : `translate(${txPct}%, ${tyPct}%)`;
-  }
-  return `rotate(${(rot * 180) / Math.PI}deg) translate(${txPct}%, ${tyPct}%)`;
+  const oriented = box.rotation !== undefined;
+  const txPct = shiftPct(EXTENTS[0] ?? 0, EXTENTS[1] ?? 0);
+  const ty = centredTop === undefined ? `${shiftPct(EXTENTS[2] ?? 0, EXTENTS[3] ?? 0)}%` : oriented ? `${centredTop}px` : "0%";
+  if (!oriented) return txPct === 0 && ty === "0%" ? "" : `translate(${txPct}%, ${ty})`;
+  return `rotate(${(rot * 180) / Math.PI}deg) translate(${txPct}%, ${ty})`;
 }
 
 /**

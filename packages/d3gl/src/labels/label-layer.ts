@@ -191,7 +191,9 @@ export function resolveLabelText(opts: { font?: string; color?: string; halo?: L
  * id). Geometry stays on the GPU; only the surviving labels are in the DOM.
  *
  * The container should be positioned (e.g. `position: relative`) and overlay the
- * canvas; label nodes are `position: absolute`.
+ * canvas; label nodes are `position: absolute`, placed by the CSS `translate` property. Their `transform`
+ * is left to the class unless the label is oriented, has a `textAnchor` other than `"start"`, or has a
+ * `transform` of its own.
  */
 export class LabelLayer {
   private nodes = new Map<string, HTMLDivElement>();
@@ -215,9 +217,9 @@ export class LabelLayer {
   /** Key of a node that exists only for {@link hover} (its label was not placed), else null. */
   private hoverOnly: string | null = null;
 
-  /** The transform that puts a vertically centred label's text on the line Canvas draws it on
-   *  ({@link measureTextShift}); undefined until measured. */
-  private textShift: string | undefined;
+  /** Px from the anchor to the top of a vertically centred label's element ({@link measureCentredTop});
+   *  undefined until measured. */
+  private centredTop: number | undefined;
 
   /** An unpositioned element with the layer's styling, in the container. */
   private makeElement(): HTMLDivElement {
@@ -229,7 +231,7 @@ export class LabelLayer {
     node.style.whiteSpace = "nowrap";
     if (this.className) node.className = this.className;
     // Styling lands ONCE here, in the creation branch — reused elements are never restyled on
-    // the per-transform update path (only transform/opacity in `paint` are per-update).
+    // the per-transform update path (only translate/transform/opacity in `paint` are per-update).
     if (this.style) Object.assign(node.style, this.style);
     this.container.appendChild(node);
     return node;
@@ -243,39 +245,42 @@ export class LabelLayer {
   }
 
   /**
-   * Centring an element centres its line box, but Canvas centres the font's em square on a `"middle"`
-   * baseline, and browsers round a line box's ascent and leading to whole px: the two baselines differ by
-   * up to about 1.5px (#578). This is the vertical translate that closes the gap, read off a
-   * throwaway element with the layer's own styling, so it holds for any font, line-height or class. One
-   * forced layout, once per layer. Undefined while the container is not laid out (e.g. `display: none`).
+   * Where the top of a vertically centred element goes, in px from the anchor, so that its text is on the
+   * line Canvas draws it on (#578). Centring the element itself would not do: Canvas centres the font's em
+   * square on a `"middle"` baseline, and browsers round a line box's ascent and leading to whole px, so the
+   * two baselines would differ by up to about 1.5px. The text's baseline is read off a throwaway element
+   * with the layer's own styling, so it holds for any font, line-height or class. One forced layout,
+   * once per layer. Undefined while the container is not laid out (e.g. `display: none`).
    */
-  private measureTextShift(): string | undefined {
+  private measureCentredTop(): number | undefined {
     const node = this.makeElement();
+    node.style.transform = "none"; // a class's own transform would turn or scale the rects read here
     // An empty inline-block stands on the baseline. It is 1px tall, so its rect also gives the scale of a
     // container drawn under a CSS transform.
     const probe = document.createElement("span");
     probe.style.cssText = "display:inline-block;width:0;height:1px";
     node.appendChild(probe);
-    const box = node.getBoundingClientRect();
+    const { top } = node.getBoundingClientRect();
     const mark = probe.getBoundingClientRect();
     const { fontStyle, fontWeight, fontSize, fontFamily } = getComputedStyle(node);
     node.remove();
     if (mark.height === 0) return undefined;
-    const drop = (mark.bottom - (box.top + box.bottom) / 2) / mark.height; // baseline below the element's centre
-    return ` translateY(${middleBaselineDrop(`${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`) - drop}px)`;
+    const baseline = (mark.bottom - top) / mark.height; // below the element's top
+    return middleBaselineDrop(`${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`) - baseline;
   }
 
   /** Write one box's text and placement to its node. */
   private paint(node: HTMLDivElement, box: LabelBox, text: string): void {
     node.textContent = this.text({ id: box.id, refX: 0, refY: 0, text });
-    // The library generates the transform from the same box used for collision (so render and
-    // culling agree) whenever the placement is declared — rotation, or textAnchor/baseline. A
-    // plain top-left label declares none, so `labelTransform` returns "" and the caller's own
-    // transform applies.
-    const derived = labelTransform(box) || ((box.transform as string) ?? "");
-    // The position is part of the transform, unrounded: the browser snaps the text to device pixels, as
+    // The library derives the placement from the same box used for collision, so render and culling
+    // agree. The position goes in `translate`, unrounded: the browser snaps the text to device pixels, as
     // Canvas does. It would round `left`/`top` to whole px itself on an element with a transform (#578).
-    node.style.transform = `translate(${box.x}px, ${box.y}px) ${derived}${labelCentred(box) ? (this.textShift ?? "") : ""}`;
+    const centred = labelCentred(box);
+    const top = this.centredTop ?? -(box.height ?? 0) / 2;
+    node.style.translate = `${box.x}px ${centred && box.rotation === undefined ? box.y + top : box.y}px`;
+    // What cannot be px goes in `transform`. It is empty for a plain label running from its anchor, so a
+    // class's transform applies; the caller's own does too, unless the label declares its placement.
+    node.style.transform = labelTransform(box, top) || (centred ? "" : ((box.transform as string) ?? ""));
     node.style.transformOrigin = (box.transformOrigin as string) ?? "0 0";
     const op = box.opacity as number | undefined;
     node.style.opacity = op == null ? "" : String(op);
@@ -288,7 +293,7 @@ export class LabelLayer {
   ): void {
     // Project + cull (shared with the backend-native text path), then render the survivors to DOM.
     const visible = placeLabels(anchors, transform, viewport, this.cullScratch);
-    if (visible.length > 0) this.textShift ??= this.measureTextShift();
+    if (visible.length > 0) this.centredTop ??= this.measureCentredTop();
     const seen = new Set<string>();
     const hover = this.hover;
     const hoverKey = hover ? String(hover.anchor.id) : null;
@@ -316,7 +321,7 @@ export class LabelLayer {
   }
 
   private showHoverOnly(key: string, anchor: LabelAnchor, transform: ViewTransform): void {
-    this.textShift ??= this.measureTextShift();
+    this.centredTop ??= this.measureCentredTop();
     const node = this.nodes.get(key) ?? this.makeNode(key);
     this.paint(node, anchorBox(anchor, transform), anchor.text);
     node.style.zIndex = "1";
