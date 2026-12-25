@@ -62,6 +62,11 @@ directions of the rings enclosing it, and the ring is an outer where the fill tu
   a wall-clock watchdog (`packages/d3gl/scripts/run-browser-tests.mjs`) turns any
   rare connect/teardown stall into a fast failure instead of an infinite hang. CI
   does not run the full browser suite (node only) — only the browser perf tier (`docs/agents/performance.md`).
+- **Browser tests run on an ordinary page, where the layout worker copies positions** (#298): without
+  cross-origin isolation the shared-memory transport silently never runs. Name a test that needs it
+  `*-isolated.browser.test.ts`: the `isolated` project in `packages/d3gl/vitest.config.ts` serves it on an
+  isolated page. Assert `handle.shared` (or `layoutTransport`) after the run, not only at its start: a worker
+  error falls back to a main-thread solve.
 - **Failure screenshots are off** (`browser.screenshotFailures: false`, #480). The guards draw without
   waiting for the GPU, so under SwiftShader a heavy guard can have minutes of queued draws pending when an
   assertion fails, and a screenshot waits for all of them: a failing guard sat silent until the watchdog

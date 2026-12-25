@@ -138,14 +138,12 @@ describe("worker layout (off-thread, progressive)", () => {
     net.destroy();
   });
 
-  it("reports the selected position transport (handle.shared / layoutTransport mirror sharedMemoryAvailable)", async () => {
-    // The test page is not cross-origin isolated, so this is false here; assert the *relationship*
-    // rather than the literal so the test still holds if the harness ever runs isolated.
-    const available = sharedMemoryAvailable();
-    expect(typeof available).toBe("boolean");
+  it("reports the copy transport on a page that is not cross-origin isolated", async () => {
+    // This file covers copy mode; worker-layout-isolated.browser.test.ts covers the shared transport (#298).
+    expect(sharedMemoryAvailable()).toBe(false);
 
     const handle = startWorkerLayout(ring(24), { width: 200, height: 200, iterations: 20, frameEvery: 1 }, () => {});
-    expect(handle.shared).toBe(available); // decided synchronously when the worker run starts
+    expect(handle.shared).toBe(false); // decided synchronously when the worker run starts
     await handle.settled;
 
     const host = document.createElement("div");
@@ -156,7 +154,7 @@ describe("worker layout (off-thread, progressive)", () => {
     await net.whenReady();
     expect(net.layoutTransport).toBe("none"); // no worker-backed layout started yet
     net.data(ring(24)).layout({ backend: "worker", iterations: 20 });
-    expect(net.layoutTransport).toBe(available ? "shared" : "copy");
+    expect(net.layoutTransport).toBe("copy");
     await net.whenSettled();
     net.destroy();
     host.remove();

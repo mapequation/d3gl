@@ -16,6 +16,14 @@ const budgetScale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
 const realGpu = !["", "0", "false"].includes(process.env.PERF_REAL_GPU ?? "");
 const realGpuArgs = ["--enable-gpu", "--ignore-gpu-blocklist", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])];
 
+// A test that needs `SharedArrayBuffer` (the layout worker's shared-memory transport) needs a cross-origin
+// isolated page (#298). Name it `*-isolated.browser.test.ts` and the `isolated` project below serves it on one;
+// every other file keeps an ordinary page, where the worker copies positions into its messages. The includes
+// split the files: a project with an `exclude` of its own ignores `--exclude` on the command line, which
+// `scripts/luma-latest-browser.sh` leaves the perf guards out with.
+const ISOLATED = "src/**/*-isolated.browser.test.{ts,tsx}";
+const ORDINARY = "src/**/!(*-isolated).browser.test.{ts,tsx}";
+
 export default defineConfig({
   oxc: { transform: { react: {} } },
   // Substituted into test sources at transform time (the __D3GL_VERSION__
@@ -33,7 +41,17 @@ export default defineConfig({
     __PERF_REAL_GPU__: JSON.stringify(process.env.PERF_REAL_GPU ?? ""),
   },
   test: {
-    include: ["src/**/*.browser.test.{ts,tsx}"],
+    projects: [
+      {
+        extends: true,
+        test: { name: "ordinary", include: [ORDINARY] },
+      },
+      {
+        extends: true,
+        server: { headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" } },
+        test: { name: "isolated", include: [ISOLATED] },
+      },
+    ],
     // Bound the in-test / hook / global-teardown phases so a stalled WebGL
     // device or a browser that won't close fails fast instead of hanging.
     // The wall-clock watchdog in scripts/run-browser-tests.mjs covers the
