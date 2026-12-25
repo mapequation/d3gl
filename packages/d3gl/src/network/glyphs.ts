@@ -2592,12 +2592,10 @@ export interface ResolvedNetworkStyle {
   linkWidth: number;
   /** Per-edge width from weight (a d3 scale or constant); for super-edges, applied to accumulated weight. */
   linkWidthOf: (weight: number) => number;
-  /** Representative link colour (single colour, or a fallback for super-edges / Scene strokes). */
-  linkStroke: string;
+  /** The one CSS colour of every link, or null when the colour is a function of the weight. */
+  linkStroke: string | null;
   /** Per-edge RGBA from weight; for super-edges, applied to accumulated weight. The arrow shares it. */
   linkColorOf: (weight: number) => RGBAValue;
-  /** Per-edge CSS colour from weight (the Scene/SVG twin of {@link linkColorOf}). */
-  linkStrokeOf: (weight: number) => string;
   /** How directed links draw: `"line"` + arrowhead, or a fused `"half-arrow"` (the map glyph). */
   linkStyle: LinkStyle;
   arrowSize: number;
@@ -3028,9 +3026,13 @@ export function emitHalfLinks(
 // accessor reading the SoA byte buffers via {@link rgbaCss}, parallel to these traces.
 // ---------------------------------------------------------------------------
 
-/** RGBA byte quad at instance `i` of a packed colour buffer → a CSS `rgba()` string for a Scene accessor. */
+/** RGBA byte quad at instance `i` of a packed colour buffer → a CSS colour for a Scene accessor, which parses it back
+ *  to the same bytes. `#rrggbbaa`, not `rgba()`: a rebuild formats and parses one per drawable, and hex takes half
+ *  the time (#366). Each half is formatted under a leading 1 bit, which keeps its zeros. */
 export function rgbaCss(colors: Uint8Array, i: number): string {
-  return `rgba(${colors[i * 4]},${colors[i * 4 + 1]},${colors[i * 4 + 2]},${colors[i * 4 + 3]! / 255})`;
+  const o = i * 4;
+  const rgbHex = (0x1000000 | ((colors[o] ?? 0) << 16) | ((colors[o + 1] ?? 0) << 8) | (colors[o + 2] ?? 0)).toString(16).slice(1);
+  return `#${rgbHex}${(0x100 | (colors[o + 3] ?? 0)).toString(16).slice(1)}`;
 }
 
 /** {@link rgbaCss} of entry `i` darkened (RGB × `factor`, alpha kept): the CSS twin of `darkenColors`. */

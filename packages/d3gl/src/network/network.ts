@@ -1,7 +1,7 @@
 import { BaseEngine, type BaseEngineOptions, type HoverHit, type InteractiveLayerOptions, type LaneInteractive, type LayerSpec, type NodeDragSession } from "../map/base-engine.js";
 import { resolveLoopLength, resolveLoopSpread } from "../core/loop-drop.js";
 import { emitSelfLoops, emitSelfLoopArrows, emitSelfLoopHalfArrows, updateSelfLoops, selfLoopOfEdge, selfLoopSelected, selfLoopLayers, selfLoopSubset, keptLeafLoops, makeKeptLoopsScratch, SELF_LOOP_LAYER, type SelfLoopCache } from "./self-loops.js";
-import { networkLayers, networkLayersFromCache, noLodStyleCache, drawsLinks, frontierCircles, frontierHalos, boundaryRings, boundaryModuleWidths, traceBoundaryRings, pickBoundaryRing, boundaryHighlightCircles, descendantRun, type FrontierHalosData, superEdges, makeSuperEdgesScratch, withLeafLinks, makeLeafLinksScratch, leafLinkEdges, sortEdgeIds, emitNodes, emitLinks, emitArrowLinks, emitHalfLinks, traceFrontierGlyphs, traceFrontierHalos, traceSuperHalfArrows, traceSuperLines, traceSuperArrowLines, isArrowBatch, lineBatchLayer, type LineBatch, physicalPieInstances, physicalPieSelected, tracePieWedges, rgbaCss, pickNodes, regionNodes, resolveNodeRadii, resolveNodeRadiusAggregate, resolveImportance, resolveFlowBorder, resolveNodeFill, resolveNodeColors, isModuleFill, moduleFillColors, modulePalette, paletteRGBA, pathRGBA, moduleBorderValues, applyModuleBorder, treeBorderColors, resolveLinkWidthOf, resolveLinkColorOf, resolveLinkStrokeOf, flowBorderInnerRadii, type ResolvedNetworkStyle, type SuperEdgeStyleResolved, type SuperEdgesData, type ModuleBoundaryResolved, type AggregateOutlineResolved, type NoLodStyleCache, type NodeRadiusSpec, type ImportanceSpec, type FlowBorderSpec, type NodeFillSpec, type ResolvedNodeFill, type ModulePalette, type ModuleColor, type ConstBorder, type LinkWidthSpec, type LinkColorSpec, type LinkStyle, type RGBAValue, resolveNodeBorder, darkenedCss } from "./glyphs.js";
+import { networkLayers, networkLayersFromCache, noLodStyleCache, drawsLinks, frontierCircles, frontierHalos, boundaryRings, boundaryModuleWidths, traceBoundaryRings, pickBoundaryRing, boundaryHighlightCircles, descendantRun, type FrontierHalosData, superEdges, makeSuperEdgesScratch, withLeafLinks, makeLeafLinksScratch, leafLinkEdges, sortEdgeIds, emitNodes, emitLinks, emitArrowLinks, emitHalfLinks, traceFrontierGlyphs, traceFrontierHalos, traceSuperHalfArrows, traceSuperLines, traceSuperArrowLines, isArrowBatch, lineBatchLayer, type LineBatch, physicalPieInstances, physicalPieSelected, tracePieWedges, rgbaCss, pickNodes, regionNodes, resolveNodeRadii, resolveNodeRadiusAggregate, resolveImportance, resolveFlowBorder, resolveNodeFill, resolveNodeColors, isModuleFill, moduleFillColors, modulePalette, paletteRGBA, pathRGBA, moduleBorderValues, applyModuleBorder, treeBorderColors, resolveLinkWidthOf, resolveLinkColorOf,flowBorderInnerRadii, type ResolvedNetworkStyle, type SuperEdgeStyleResolved, type SuperEdgesData, type ModuleBoundaryResolved, type AggregateOutlineResolved, type NoLodStyleCache, type NodeRadiusSpec, type ImportanceSpec, type FlowBorderSpec, type NodeFillSpec, type ResolvedNodeFill, type ModulePalette, type ModuleColor, type ConstBorder, type LinkWidthSpec, type LinkColorSpec, type LinkStyle, type RGBAValue, resolveNodeBorder, darkenedCss } from "./glyphs.js";
 import { rgb } from "d3-color";
 import { DRAG_HEAT, ForceLayout, hasLayout, seedPositions, type ForceParams } from "./force.js";
 import { multilevelLayout, type CoarsenOptions } from "./coarsen.js";
@@ -1394,10 +1394,10 @@ export class Network extends BaseEngine {
   /** Cached resolved style; invalidated on style()/data() to avoid per-zoom O(n) radii recompute. */
   private resolvedCache: ResolvedNetworkStyle | null = null;
   /** The link colour spec resolved once per style()/data() call: the per-weight colour memo
-   *  ({@link resolveLinkColorOf}) and the representative stroke. Kept when only `resolvedCache` is
+   *  ({@link resolveLinkColorOf}). Kept when only `resolvedCache` is
    *  dropped — the state-network "both" view re-applies its dot radius on every streamed frame, and
-   *  rebuilding these there would start the memo cold (and re-run the accessor) once per frame. */
-  private linkColors: { colorOf: (weight: number) => RGBAValue; stroke: string } | null = null;
+   *  rebuilding it there would start the memo cold (and re-run the accessor) once per frame. */
+  private linkColorOf: ((weight: number) => RGBAValue) | null = null;
   /** No-LOD style-derived link/arrow attributes cache (#179), keyed by `resolvedCache` identity + graph:
    *  reused on a position-only layout frame so the colour/width scale accessors run O(edges) ONCE per
    *  style version, not per frame. Invalidated implicitly when `resolvedStyleCached` returns a fresh object. */
@@ -1909,7 +1909,7 @@ export class Network extends BaseEngine {
     this.moduleAggregateFill = null; // and its module colours (#494)
     this.boundaryWidths = null; // and its module-boundary widths
     this.resolvedCache = null;
-    this.linkColors = null;
+    this.linkColorOf = null;
   }
 
   /**
@@ -2449,7 +2449,7 @@ export class Network extends BaseEngine {
     this.resolvedCache = null; // radii/colours/sizeMode changed
     if (this.activeView === "both") this.syncBoth(); // #509: re-packed when the radii or the sizeMode changed
     this.stateFills = null; // a style() call is where a fill accessor's colours are captured again (#494)
-    this.linkColors = null; // the link colour is captured once per style() call
+    this.linkColorOf = null; // the link colour is captured once per style() call
     // Refresh the LOD tree's style geometry (radii/colours) only if a tree already exists. Don't
     // *build* one here: after a data() change the tree is null and the provided modules may not yet
     // match the new graph (lod() supplies fresh ones next) — building now would mismatch and throw.
@@ -6256,16 +6256,20 @@ export class Network extends BaseEngine {
           }
       },
     });
-    // Per-edge link colour (encodes weight/flow); the arrowhead shares it.
+    // Per-edge link colour (encodes weight/flow), from the no-LOD cache's columns the WebGL lane draws with (#366);
+    // the arrowhead shares it. One colour for every link needs no string per edge.
     // A self-link's loop (#505) is drawn with the summed weight of its node's self-links (its drawable is keyed
     // by the first one); the `s === t` test keeps graphs without self-links on the plain lookup.
-    const loops = drawLinks ? (this.noLodCache(graph, style).loops ?? null) : null;
+    const linkCache = drawLinks ? this.noLodCache(graph, style) : null;
+    const loops = linkCache?.loops ?? null;
+    const linkColors = (linkCache?.halfArrows ?? linkCache?.lines)?.colors;
     const linkColorAt = (e: number): string => {
+      if (style.linkStroke !== null) return style.linkStroke;
       if (loops && graph.source[e] === graph.target[e]) {
         const j = selfLoopOfEdge(loops.loops, e);
-        if (j >= 0) return style.linkStrokeOf(loops.loops.weights[j] ?? 0);
+        if (j >= 0) return rgbaCss(loops.colors, j);
       }
-      return style.linkStrokeOf(graph.weight[e] ?? 0);
+      return linkColors ? rgbaCss(linkColors, e) : "";
     };
     // The map glyph (`half-arrow`, directed) is one *filled* shape per link — the head is part of it,
     // so the "links" layer fills and the "arrows" layer stays empty. A directed `line` link fills too (#542,
@@ -6606,14 +6610,9 @@ export class Network extends BaseEngine {
     const lwSpec = this.styleOpts.linkWidth ?? DEFAULT_LINK_WIDTH;
     const linkWidthOf = resolveLinkWidthOf(lwSpec);
     const linkWidth = typeof lwSpec === "number" ? lwSpec : linkWidthOf(1) || DEFAULT_LINK_WIDTH;
-    // linkStroke: a single colour, or a (weight)=>colour scale. `linkColorOf` packs RGBA bytes for
-    // the WebGL lane; `linkStrokeOf` gives the CSS for the Scene path; `linkStroke` is representative.
+    // linkStroke: a single colour, or a (weight)=>colour scale. `linkColorOf` gives its RGBA bytes per weight.
     const lsSpec: LinkColorSpec = this.styleOpts.linkStroke ?? DEFAULT_LINK_STROKE;
-    const linkStrokeOf = resolveLinkStrokeOf(lsSpec);
-    const { colorOf: linkColorOf, stroke: linkStroke } = (this.linkColors ??= {
-      colorOf: resolveLinkColorOf(lsSpec),
-      stroke: typeof lsSpec === "string" ? lsSpec : linkStrokeOf(1),
-    });
+    const linkColorOf = (this.linkColorOf ??= resolveLinkColorOf(lsSpec));
     // nodeFill: a single colour, a per-node accessor, { by, scale } or { by: "module" } → packed RGBA (+ how
     // aggregates fill). In a state network, per level and kept across radius-only re-resolutions (#494).
     const { nodeFill, nodeColors, fillAggregate: nodeFillAggregate, modulePalette: nodeModulePalette } = this.resolvedFill(graph);
@@ -6634,9 +6633,8 @@ export class Network extends BaseEngine {
       nodeModulePalette,
       linkWidth,
       linkWidthOf,
-      linkStroke,
+      linkStroke: typeof lsSpec === "string" ? lsSpec : null,
       linkColorOf,
-      linkStrokeOf,
       linkStyle: this.styleOpts.linkStyle ?? "line",
       // Default arrow size derived from link width like the half-arrow tip (10·width^⅓): the triangle
       // is 2·size long, so size = 5·width^⅓ gives a head comparable to the half-arrow's and stays
