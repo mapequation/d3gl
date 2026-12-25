@@ -8,20 +8,20 @@ const BTN =
   "rounded border border-[#cbd5e1] bg-white/90 px-2 py-1 text-xs text-[#334] shadow-sm hover:bg-white cursor-pointer";
 
 /**
- * Build the control bar; `load(text, filename)` is called with whatever the user picks/clicks. A file
- * the parser refuses (it throws, naming the line) shows its message in the bar.
+ * Build the control bar; `load(text)` is called with whatever the user picks/clicks. A file the parser
+ * refuses (it throws, naming the line) shows its message in the bar.
  */
-export function makeControls(load: (text: string, filename: string) => void): HTMLElement {
+export function makeControls(load: (text: string) => void): HTMLElement {
   const bar = document.createElement("div");
   bar.className = "absolute left-2 top-2 z-10 flex flex-wrap items-center gap-2";
 
   const error = document.createElement("span");
   error.className = "max-w-md rounded bg-white/90 px-2 py-1 text-xs text-[#b91c1c] empty:hidden";
   error.setAttribute("role", "alert");
-  const tryLoad = (text: string, filename: string): void => {
+  const tryLoad = (text: string): void => {
     error.textContent = "";
     try {
-      load(text, filename);
+      load(text);
     } catch (err) {
       error.textContent = err instanceof Error ? err.message : String(err);
     }
@@ -37,24 +37,24 @@ export function makeControls(load: (text: string, filename: string) => void): HT
   input.addEventListener("change", () => {
     const file = input.files?.[0];
     if (!file) return;
-    void file.text().then((text) => tryLoad(text, file.name));
+    void file.text().then(tryLoad);
     input.value = ""; // let the same file be re-picked
   });
   picker.appendChild(input);
 
-  const sample = (text: string, label: string, filename: string): HTMLButtonElement => {
+  const sample = (text: string, label: string): HTMLButtonElement => {
     const b = document.createElement("button");
     b.type = "button";
     b.className = BTN;
     b.textContent = label;
-    b.addEventListener("click", () => tryLoad(text, filename));
+    b.addEventListener("click", () => tryLoad(text));
     return b;
   };
 
   bar.append(
     picker,
-    sample(SAMPLE_PAJEK, "Sample .net", "sample.net"),
-    sample(SAMPLE_EDGELIST, "Sample edges", "sample.txt"),
+    sample(SAMPLE_PAJEK, "Sample .net"),
+    sample(SAMPLE_EDGELIST, "Sample edges"),
     error,
   );
   return bar;
