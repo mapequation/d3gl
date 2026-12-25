@@ -33,13 +33,11 @@ async generator that yields batches lazily up to the chosen total, so nothing is
 materialized up front.
 
 > **Backend matters.** The point examples default to the **canvas** backend (the polygons
-> example defaults to **auto**), where append is
-> truly O(new) (new geometry is drawn on top, no full redraw) — so adaptive batching ramps
-> up and the stream stays fast. On **WebGL**, append currently rebuilds the whole layer
-> renderer per batch (O(total)); adaptive then *backs off* the batch to hold the frame
-> budget (you'll see the batch readout fall toward 1) and throughput stays modest. A
-> follow-up adds true O(new) WebGL sub-buffer uploads; until then, use canvas for high
-> streaming throughput.
+> example defaults to **auto**). On every backend an append handles only the new batch:
+> **canvas** draws the new shapes on top, **WebGL** uploads only the new geometry and then
+> redraws the scene on the GPU, and **SVG** adds only the new DOM nodes. SVG keeps one DOM
+> node per shape, though, and the browser has to paint them all, so use canvas or WebGL for
+> large streams.
 
 ## Streaming points on a world map
 

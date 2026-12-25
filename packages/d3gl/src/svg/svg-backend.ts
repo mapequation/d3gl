@@ -1,5 +1,5 @@
-import type { Backend, RenderLayer, ViewTransform, StyleTables, DrawableVector, TextData, HoverText } from "../core/index.js";
-import { svgBody, svgFromLayers, serializeTexts, serializeHoverText, viewTransform } from "./serialize.js";
+import type { Backend, RenderDelta, RenderLayer, ViewTransform, StyleTables, DrawableVector, TextData, HoverText } from "../core/index.js";
+import { svgBody, svgFromLayers, layerElements, clipId, clipShapes, serializeTexts, serializeHoverText, viewTransform } from "./serialize.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -96,6 +96,31 @@ export class SvgBackend implements Backend {
     const ds = layer.drawables;
     for (let i = 0; i < ds.length; i++) ds[i]!.flags = flags[i]!;
     this.dirty = true;
+  }
+
+  /** Incremental append (O(new), #82): grow the retained layer and write only the new drawables, at the
+   *  end of the layer's group(s) and of every clipPath cut from this layer. The nodes already drawn stay.
+   *  With a full redraw already due, that redraw draws them instead. */
+  appendToLayer(delta: RenderDelta): void {
+    const i = this.layers.findIndex((l) => l.name === delta.name);
+    const layer = this.layers[i];
+    if (!layer) return; // layer is always registered (setLayers) before any append
+    // Loop, not push(...spread): a big batch would exceed the argument-count limit.
+    for (const d of delta.drawables) layer.drawables.push(d);
+    if (!this.dirty) {
+      const { world, screen } = layerElements(layer, delta.drawables, this.transform);
+      this.view.children[i]?.insertAdjacentHTML("beforeend", world);
+      if (screen) {
+        const at = this.layers.slice(0, i).filter((l) => l.sizeMode === "screen").length;
+        this.screen.children[at]?.insertAdjacentHTML("beforeend", screen);
+      }
+      const clipped = new Set(this.layers.filter((l) => l.clipTo === delta.name).map(clipId));
+      if (clipped.size > 0) {
+        const shapes = clipShapes(delta.drawables);
+        for (const def of Array.from(this.defs.children)) if (clipped.has(def.id)) def.insertAdjacentHTML("beforeend", shapes);
+      }
+    }
+    this.render(); // the engine doesn't render after an append; does nothing unless something is due
   }
 
   /** Screen-space text labels (#105 N7b-2). Coords are already in screen px (no view transform), so a
