@@ -153,6 +153,36 @@ describe("engine-owned module hierarchy — data(graph, { modules }) (#326)", ()
     net.destroy();
   });
 
+  // #389: a nested run streams positions only, whichever transport solves it, so the main thread owns the
+  // structural tree for as long as the run's layout stands — after it settled too.
+  // The canvas renderer has no GPU device, so "auto" falls back to the worker there.
+  it.each([
+    ["worker", "webgl"], ["gpu", "webgl"], ["auto", "webgl"], ["auto", "canvas"],
+  ] as const)("style() and lod() after a settled nested %s layout on %s redraw the aggregates of a structural cut", async (backend, renderer) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); // "gpu" warns where it falls back to the worker
+    const cut = { source: "structure", declutter: false, expandPx: 1e6 } as const; // never opens an aggregate
+    const net = network(host(), { width: 200, height: 200, backend: renderer });
+    const reference = network(host(), { width: 200, height: 200, backend: renderer });
+    await Promise.all([net.whenReady(), reference.whenReady()]);
+    const g = graph();
+    net.data(g, { modules: MODULES }).style({ nodeRadius: 4 }).lod(cut).layout({ backend, nested: true });
+    await net.whenSettled();
+    const settled = net.toSVG();
+
+    // The same map given as positions: its tree is built on the main thread with the style it draws.
+    reference.data(graph(), { modules: MODULES }).style({ nodeRadius: 9 }).lod(cut).layout({ backend: "positions", positions: g.positions.slice() });
+    const expected = reference.toSVG();
+    expect(expected).not.toEqual(settled); // the aggregates' size follows the nodes'
+
+    net.style({ nodeRadius: 9 });
+    expect(net.toSVG()).toEqual(expected);
+    net.style({ nodeRadius: 4 }).lod({ ...cut });
+    expect(net.toSVG()).toEqual(settled);
+    net.destroy();
+    reference.destroy();
+    warn.mockRestore();
+  });
+
   it("lod(false) keeps the hierarchy: re-enabling LOD and nested layout reuse the one cached tree", async () => {
     const net = network(host(), { width: 200, height: 200 });
     await net.whenReady();

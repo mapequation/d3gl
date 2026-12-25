@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { network, type Network, type NetworkLODOptions } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import type { ModuleNode } from "../modules.js";
-import { lodCrowdingPasses } from "../lod.js";
+import { lodCrowdingPasses, lodPositionPasses } from "../lod.js";
 
 /**
  * #426 through the engine: with LOD on, a graph whose glyphs do not overlap at the fit view draws every
@@ -59,6 +59,19 @@ function overlaps(pos: Float32Array, k: number): number {
     }
   }
   return n;
+}
+
+/** The node among the first `n` whose nearest neighbour is farthest away: a cut draws it as a leaf first. */
+function mostIsolated(pos: Float32Array, n: number): number {
+  let best = 0, far = -1;
+  for (let i = 0; i < n; i++) {
+    let near = Infinity;
+    for (let j = 0; j < pos.length / 2; j++) {
+      if (j !== i) near = Math.min(near, Math.hypot((pos[2 * i] ?? 0) - (pos[2 * j] ?? 0), (pos[2 * i + 1] ?? 0) - (pos[2 * j + 1] ?? 0)));
+    }
+    if (near > far) { far = near; best = i; }
+  }
+  return best;
 }
 
 /** One module per `w × h` patch of a `side × side` lattice. */
@@ -180,6 +193,112 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
       } finally {
         globalThis.requestAnimationFrame = realRaf;
         globalThis.cancelAnimationFrame = realCaf;
+        net.destroy();
+        host.remove();
+      }
+    });
+  }
+
+  // The same drag on a streaming backend (#565): the layout reheats off the main thread, but a tree the main
+  // thread built — a module tree, or a structural one turned on after the layout settled — is drawn, so its
+  // crowding is held through the reheat — the release included, since the re-cool still streams — and recomputed
+  // on the frame that shows the nodes at rest. Its positions are refit per streamed frame, except a structural
+  // tree's under a worker layout: that O(tree) pass per frame is the worker's when LOD is on at the launch.
+  for (const backend of ["worker", "gpu"] as const) for (const source of ["modules", "structure"] as const) {
+    const lod: NetworkLODOptions = { source, maxAggregateRadius: 18 };
+    const nodeRadius = source === "modules" ? 0.5 : RADIUS;
+    /** A settled layout with a main-thread tree, and a pointer on a node drawn on its own, in the first half of
+     *  the ring (`ev`'s `d`: px it moved along both axes). */
+    const settledDraggable = async (net: Network, host: HTMLDivElement): Promise<{ g: NetworkGraph; ev: (type: string, d: number) => void }> => {
+      await net.whenReady();
+      const n = 600;
+      const g = ring(n);
+      const modules: ModuleNode[] = Array.from({ length: n }, (_, i) => ({ id: i, path: [Math.floor(i / 40) + 1, (i % 40) + 1] }));
+      net.data(g, { modules }).style({ sizeMode: "screen", nodeRadius });
+      if (source === "modules") net.lod(lod);
+      net.layout({ backend, nested: false, iterations: 200 });
+      await net.whenSettled();
+      expect(net.layoutTransport === "gpu", "precondition: the backend under test runs").toBe(backend === "gpu");
+      const t = frame(g.positions);
+      net.setTransform(t);
+      if (source === "structure") await freshTree(net);
+      expect(net.lodSource).toBe(source === "modules" ? "modules" : "main");
+      net.interactive({ draggable: true });
+      const r = host.getBoundingClientRect();
+      const at = mostIsolated(g.positions, n / 2);
+      const x = r.left + t.k * (g.positions[2 * at] ?? 0) + t.x;
+      const y = r.top + t.k * (g.positions[2 * at + 1] ?? 0) + t.y;
+      const ev = (type: string, d: number): void =>
+        void (type === "pointerdown" ? host : window).dispatchEvent(new PointerEvent(type, { clientX: x + d, clientY: y + d, bubbles: true, button: 0, pointerId: 1 }));
+      return { g, ev };
+    };
+    /** Turn LOD off and on: the tree is computed anew where the nodes are. Returns the glyphs its cut draws. */
+    const freshTree = async (net: Network): Promise<number> => {
+      net.lod(false).lod(lod);
+      await new Promise((r) => setTimeout(r, 0)); // a structural tree is built at the end of the call chain
+      return net.declutterStats?.glyphs ?? NaN;
+    };
+    /** Wait until the reheat has moved a node that is not held on five polls: several streamed frames. */
+    const reheated = async (g: NetworkGraph): Promise<void> => {
+      let last = g.positions[600];
+      for (let i = 0, moves = 0; moves < 5; i++) {
+        expect(i, "the drag's reheat never moved the rest of the graph").toBeLessThan(200);
+        await new Promise((r) => setTimeout(r, 50));
+        if (g.positions[600] !== last) moves++;
+        last = g.positions[600];
+      }
+    };
+
+    it(`a ${backend} drag holds a main-thread ${source} tree's crowding while its reheat streams and recomputes it once at rest`, async () => {
+      const { net, host } = makeNet();
+      try {
+        const { g, ev } = await settledDraggable(net, host);
+        const opened = net.declutterStats?.glyphs ?? NaN;
+        const crowd0 = lodCrowdingPasses;
+        const refit0 = lodPositionPasses;
+        ev("pointerdown", 0);
+        ev("pointermove", 6);
+        await reheated(g);
+        expect(lodCrowdingPasses - crowd0, "crowding passes while the reheat streams").toBe(0);
+        const refits = lodPositionPasses - refit0;
+        if (backend === "worker" && source === "structure") expect(refits, "full position passes while the reheat streams").toBe(0);
+        else expect(refits, "the tree follows the nodes while the reheat streams").toBeGreaterThan(2);
+        expect(net.declutterStats?.glyphs ?? NaN, "the aggregates the view opened stay open").toBeGreaterThan(0.9 * opened);
+        ev("pointerup", 6);
+        expect(lodCrowdingPasses - crowd0, "no crowding pass at the release: the re-cool still streams").toBe(0);
+        // At rest: the pass has run, and the nodes stand still after it (a loaded machine streams with long gaps).
+        let last = g.positions.slice();
+        for (let i = 0, still = 0; i < 200 && still < 6; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          still = lodCrowdingPasses > crowd0 && g.positions.every((v, j) => v === last[j]) ? still + 1 : 0;
+          last = g.positions.slice();
+        }
+        expect(lodCrowdingPasses - crowd0, "one crowding pass once the nodes came to rest").toBe(1);
+        const rested = net.declutterStats?.glyphs;
+        expect(rested, "the cut of a tree computed where the nodes rest").toBe(await freshTree(net));
+        // A style change refreshes the drawn tree too: larger glyphs have less room.
+        net.style({ nodeRadius: 4 * RADIUS });
+        const restyled = net.declutterStats?.glyphs;
+        expect(restyled).not.toBe(rested);
+        expect(restyled, "the cut of a tree computed with the new style").toBe(await freshTree(net));
+      } finally {
+        net.destroy();
+        host.remove();
+      }
+    });
+
+    it(`stopLayout() during a ${backend} drag's reheat recomputes a main-thread ${source} tree's crowding where the nodes stopped`, async () => {
+      const { net, host } = makeNet();
+      try {
+        const { g, ev } = await settledDraggable(net, host);
+        ev("pointerdown", 0);
+        ev("pointermove", 6);
+        await reheated(g);
+        const crowd0 = lodCrowdingPasses;
+        net.stopLayout();
+        expect(lodCrowdingPasses - crowd0, "one crowding pass where the nodes stopped").toBe(1);
+        ev("pointerup", 6);
+      } finally {
         net.destroy();
         host.remove();
       }

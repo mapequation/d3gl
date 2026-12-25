@@ -736,6 +736,8 @@ export let mortonTopologyBuilds = 0;
 export let lodStylePasses = 0;
 /** Crowding passes run ({@link computeLODCrowding}, #426) in this realm — test instrumentation, like the two above. */
 export let lodCrowdingPasses = 0;
+/** Full position passes run ({@link computeLODPositions}) in this realm, O(tree size) each — test instrumentation too. */
+export let lodPositionPasses = 0;
 /**
  * Node pairs the crowding passes examined in this realm (#426): every pair whose bound or exact pair zoom a
  * pass evaluated. Test instrumentation, like the counters above — the deterministic signature that a pass
@@ -1332,6 +1334,7 @@ const sharedBounds = makeLODBoundsScratch();
  * main thread renders from (#103 worker-LOD). Style-derived geometry is {@link computeLODStyle}.
  */
 export function computeLODPositions(tree: LODPositionTree, positions: ArrayLike<number>, discs?: BoundaryDiscs, scratch?: LODBoundsScratch): void {
+  lodPositionPasses++;
   const { leafCount, levelCount, levelOffset, childOffset, children, cx, cy, extent, count } = tree;
   const sc = scratch ?? sharedBounds;
   const need = 4 * (tree.size - leafCount);

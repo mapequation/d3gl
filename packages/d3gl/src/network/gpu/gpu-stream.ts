@@ -529,6 +529,11 @@ export class GpuStream {
     return this.placeholder ? null : this.harvestState;
   }
 
+  /** Whether more frames are coming (`WorkerLayoutHandle.streaming`, #565): false once at rest, stopped or failed. */
+  get moreFrames(): boolean {
+    return !this.stopped && this.mode !== "idle";
+  }
+
   /**
    * Start the initial run (or a resumed re-cool) — or, with no iterations and no seed to wait for, paint the
    * seed and settle at once (a resumed idle run paints nothing: its positions are already on screen). A seeded
@@ -725,6 +730,7 @@ export class GpuStream {
             this.placeholder = false;
           }
           if (own && this.frameTicks >= this.iterations && this.mode !== "run") this.settle();
+          if (final) this.finish(); // before its repaint, which reads whether more frames are coming (#565)
           const r0 = performance.now();
           try {
             this.onFrame();
@@ -737,7 +743,6 @@ export class GpuStream {
           repainted = true;
           this.throttle.repainted(now, repaintMs);
           if (this.stopped) return; // the repaint superseded this layout
-          if (final) this.finish();
         }
       }
     }
@@ -1015,7 +1020,7 @@ export class GpuStream {
   }
 
   /**
-   * The final positions of a run (or a re-cool) were harvested and painted. A convergence stop is harvested
+   * The final positions of a run (or a re-cool) are on the graph, about to be painted. A convergence stop is harvested
    * at any point of a tick, and the ticks after the stop are frozen, so a stream that goes idle drops the
    * tick it is in (#376). A later pin then starts a fresh tick, whose prep writes the held positions and
    * clears the force accumulator, instead of finishing that one from its old prep with the held nodes

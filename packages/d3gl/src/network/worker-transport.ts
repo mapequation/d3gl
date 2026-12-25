@@ -131,6 +131,19 @@ export interface WorkerLayoutHandle {
    * already-computed layout (#328) — so {@link Network.layoutTransport} reports `"none"`.
    */
   mainThread?: boolean;
+  /**
+   * `true` when the engine runs a nested layout through this handle (#324), on whichever transport. It streams
+   * positions only, never an LOD tree, so for as long as the handle is the engine's layout — while it solves
+   * and after it settled (#389) — the main thread keeps the tree's geometry up to date.
+   */
+  nested?: boolean;
+  /**
+   * Whether more frames are coming, read live (#565): `true` from the start, and again from a drag's {@link pin},
+   * until the frame that shows the nodes at rest is painted (that frame reads `false`) or the run stops.
+   * {@link settled} tells the first rest only; this tells a drag's reheat too. Unset on a handle that no drag
+   * can reheat: a nested solve, a transition, the synchronous fallback.
+   */
+  readonly streaming?: boolean;
   /** Resolves when the layout first converges or is stopped. The worker stays **alive** after
    *  convergence (idle, not terminated) so a node-drag can reheat it (#140); only {@link stop} tears it down. */
   settled: Promise<void>;
@@ -235,6 +248,9 @@ export function deferredLayoutHandle<T>(ready: Promise<T>, start: (value: T) => 
     },
     get mainThread() {
       return run?.mainThread;
+    },
+    get streaming() {
+      return run?.streaming;
     },
     continuation: () => run?.continuation?.() ?? null,
     settled,
@@ -440,6 +456,7 @@ export function startWorkerLayout(
   // can reheat it (#140). `terminate` is the real teardown (stop / worker error); it also settles.
   let terminated = false;
   let settledOnce = false;
+  let streaming = true; // see WorkerLayoutHandle.streaming
   let tick = 0; // the last frame's refinement tick (#495: where a stopped run goes on from)
   const settle = (): void => { if (settledOnce) return; settledOnce = true; resolveSettled(); };
   const terminate = (): void => {
@@ -467,7 +484,9 @@ export function startWorkerLayout(
       return;
     }
     if (msg.type === "lod-geometry" || msg.type === "seed-plan" || msg.type === "module-tree") return; // only the GPU layout's coarsening worker (#377, #353) or a module-tree build (#428) sends these
-    // frame | done
+    // frame | done — by every frame's type, not only cleared on `done`: one posted just before a pin arrived is
+    // followed by that pin's frames.
+    streaming = msg.type === "frame";
     tick = msg.tick;
     if (follow) {
       // A followed stream (#454): the follower eases toward the frame — the message's copy, or the shared buffer.
@@ -540,6 +559,7 @@ export function startWorkerLayout(
   const schedule = warm ?? { heat: 1, decaying: multilevel };
   return {
     get shared() { return shared; },
+    get streaming() { return streaming && !terminated; },
     settled,
     continuation: () =>
       settledOnce || terminated
@@ -567,6 +587,7 @@ export function startWorkerLayout(
       // so send only the ids. Copy mode: the worker has its own buffer — send the positions too.
       const pin: MainToWorker = shared ? { type: "pin", ids } : { type: "pin", ids, positions };
       worker.postMessage(pin);
+      streaming = true;
     },
     unpin() {
       if (terminated) return;
