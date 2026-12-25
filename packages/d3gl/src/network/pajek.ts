@@ -53,9 +53,12 @@ function* headingsOf(text: string): Generator<Heading | undefined> {
 /**
  * Pick a parser from the text, as Infomap does: Pajek when a line is a section heading (`*Vertices`,
  * `*Arcs`, `*Edges`, `*Links`, `*Arcslist`, `*Edgeslist` or `*States`, in any case), otherwise the plain
- * edge list. The filename decides nothing: `.net` files come in both formats.
+ * edge list. `.net` files come in both formats, so the filename decides nothing.
+ *
+ * @param text the file's content.
+ * @param filename ignored; kept so that callers that pass one still compile.
  */
-export function detectFormat(text: string, _filename?: string): NetworkFormat {
+export function detectFormat(text: string, filename?: string): NetworkFormat {
   for (const heading of headingsOf(text)) if (heading) return "pajek";
   return "edgelist";
 }
@@ -144,8 +147,9 @@ const invalid = (lineIndex: number, line: string, expected: string): Error =>
  * Vertex ids are keys, as Infomap reads them: any non-negative integer up to 4294967295, 0 included,
  * with gaps. A node is a vertex line's id or an id a link uses (its label is then the id); the
  * `*Vertices` count adds no nodes. Dense indices follow ascending id, so a file numbered 1..N puts
- * vertex v at index v - 1, and `ids` gives each index's id. `%` and `#` lines are comments in every
- * section. A vertex or link line without valid ids throws, naming the line.
+ * vertex v at index v - 1, and `ids` gives each index's id. Lines before the first heading are links.
+ * `%` and `#` lines are comments in every section. A vertex or link line without valid ids throws,
+ * naming the line.
  */
 export function parsePajek(text: string): ParsedPajek {
   const lines = text.split("\n");
@@ -158,7 +162,7 @@ export function parsePajek(text: string): ParsedPajek {
   const weight: number[] = [];
   let directed = false;
   let hasStates = false;
-  let section: Section = "ignore";
+  let section: Section = "pairs"; // as Infomap reads the lines before the first heading
 
   for (let n = 0; n < lines.length; n++) {
     const line = (lines[n] ?? "").trim();
@@ -281,8 +285,11 @@ export function parsePajek(text: string): ParsedPajek {
 /**
  * Parse a network from text, choosing the format from its content via {@link detectFormat}: Pajek or a
  * plain edge list (`source target [weight]`, `#` comments). Edge lists are reported as undirected.
+ *
+ * @param text the file's content.
+ * @param filename ignored, as in {@link detectFormat}.
  */
 export function parseNetwork(text: string, filename?: string): ParsedPajek {
-  if (detectFormat(text, filename) === "pajek") return parsePajek(text);
+  if (detectFormat(text) === "pajek") return parsePajek(text);
   return { ...parseEdgeList(text), directed: false };
 }

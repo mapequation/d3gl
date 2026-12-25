@@ -196,6 +196,19 @@ describe("detectFormat / parseNetwork", () => {
     expect(p.directed).toBe(false); // as Infomap without --directed
   });
 
+  it("reads the lines before the first heading as links, whatever the filename", () => {
+    // Infomap 2.9.2 reads 3 nodes and 2 links from this file.
+    for (const filename of ["lead.txt", "lead.net"]) {
+      const p = parseNetwork("1 2\n*Edges\n2 3\n", filename);
+
+      expect(Array.from(p.ids ?? []), filename).toEqual([1, 2, 3]);
+      expect(Array.from(p.source), filename).toEqual([0, 1]);
+      expect(Array.from(p.target), filename).toEqual([1, 2]);
+    }
+    // A line there that is no link is refused, not dropped.
+    expect(() => parseNetwork("my network\n*Edges\n2 3\n")).toThrow(/line 1 \("my network"\)/);
+  });
+
   it("does not read the *Links of a *States file, which join state ids, not vertices (#198)", () => {
     const p = parseNetwork('*Vertices 2\n1 "a"\n2 "b"\n*States\n11 1\n12 2\n13 2\n*Links\n11 12\n12 13\n', "s.net");
 
