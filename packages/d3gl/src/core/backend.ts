@@ -106,7 +106,9 @@ export interface InstancedHighlight {
   selected?: Uint8Array;
 }
 
-/** SoA for a batch of instanced circles (e.g. network nodes). Plain typed arrays. */
+/** SoA for a batch of instanced circles (e.g. network nodes). Plain typed arrays. {@link radii}, {@link colors},
+ *  {@link borders} and {@link borderColors} upload only when the array is a new object (#513, #524): hand a new array
+ *  (or a new view) to change one; the same array costs nothing per frame. {@link centers} upload on every emit. */
 export interface InstancedCirclesData {
   /** [x, y] world coords per circle, length `2 * count`. */
   centers: Float32Array;

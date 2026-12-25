@@ -1022,13 +1022,14 @@ interface DotDragColumns {
   readonly linkRuns: Uint32Array;
 }
 
-/** The both view's packing (#509) for one `nodeRadius` spec and `sizeMode`: each state node's drawn radius, its
+/** The both view's packing (#509) for one set of resolved radii and `sizeMode`: each state node's drawn radius, its
  *  offset from its physical node (its physical node's radius is {@link NetworkChart.containerRadii}), all in size
  *  units. Screen mode draws the state nodes at the state view's radii; world mode scales each physical node's state
  *  nodes to fit the radius the physical view draws it at (D5). */
 interface BothPack {
-  /** The spec the radii were resolved from: a new but equal spec keeps the packing (and its dragged state nodes). */
-  spec: NodeRadiusSpec;
+  /** The spec the radii were resolved from, `null` after a `style()` call: the spec is then resolved again, and equal
+   *  radii keep the packing (and its dragged state nodes). */
+  spec: NodeRadiusSpec | null;
   readonly sizeMode: "world" | "screen";
   /** Each state node's radius as the state view resolves it: what an equal `style()` is compared against. */
   readonly resolvedRadii: Float32Array;
@@ -1051,11 +1052,17 @@ function offsetsAt(ids: Uint32Array, offsets: Float32Array): Float32Array {
   return out;
 }
 
-/** Whether two arrays hold the same values. O(length). */
-function sameValues(a: Float32Array, b: Float32Array): boolean {
+/** Whether two radius arrays are the same, a NaN radius equal to a NaN one (a scale may return it). O(length). */
+function sameRadii(a: Float32Array, b: Float32Array): boolean {
   if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !(Number.isNaN(a[i]) && Number.isNaN(b[i]))) return false;
   return true;
+}
+
+/** The radius the both view's world mode draws a physical node of resolved radius `r` at (#509): 0 unless `r` is
+ *  positive and finite. */
+function drawnPhysicalRadius(r: number): number {
+  return r > 0 && Number.isFinite(r) ? r : 0;
 }
 
 /** Characteristic node spacing of a laid-out graph (bounding-box diagonal ÷ √count) — the scale the
@@ -1506,8 +1513,8 @@ export class Network extends BaseEngine {
    *  physical layout and each state node's place in its physical node ({@link bothPack}). In screen mode each
    *  position is its physical node's (the anchor) and the offset is drawn on the GPU (#509). */
   private bothGraph: NetworkGraph | null = null;
-  /** The both view's packing (#509), built once per `nodeRadius` spec and `sizeMode` ({@link ensureBothPack}):
-   *  never per zoom or layout frame. Its physical radii are {@link containerRadii}. */
+  /** The both view's packing (#509), kept while the resolved radii and the `sizeMode` are the same ({@link
+   *  ensureBothPack}). Its physical radii are {@link containerRadii}. */
   private bothPack: BothPack | null = null;
   /** The offset ranges a state node drag rewrote in place since the last no-LOD emit (#509), handed to that emit
    *  ({@link attachOffsetChanges}) so it uploads only them. */
@@ -2366,9 +2373,10 @@ export class Network extends BaseEngine {
    * containerRadii}). World mode (D5) draws each physical node at the radius the physical view draws it at, and
    * scales its state nodes (radii and offsets) by one factor per physical node to fit inside it with a padding of
    * {@link BOTH_PADDING_SHARE} of its radius: a switch between the physical and both views keeps every physical
-   * node's size and place. Kept while the spec and the sizeMode are: built on a style or data change, never on a
-   * zoom or layout frame. O(S log s + P) to build (S state nodes, s the most in one physical node, P physical
-   * nodes), O(1) when kept.
+   * node's size and place. Kept, and with it the state nodes the user dragged, while the resolved radii and the
+   * sizeMode are the same. The spec is resolved again once after each {@link style} call, O(S + P) (S state nodes, P
+   * physical nodes); radii that changed are packed again, O(S log s + P) (s the most state nodes in one physical
+   * node). O(1) on every layout or zoom frame.
    */
   private ensureBothPack(): BothPack | null {
     const sg = this.stateData;
@@ -2381,13 +2389,13 @@ export class Network extends BaseEngine {
     if (keep && keep.spec === spec) return keep;
     // Resolved as the state view resolves them: the same graph topology and flows, the same spec.
     const resolvedRadii = resolveNodeRadii(both, spec);
-    // World mode: each physical node's radius as the physical view resolves it. A per-node array sized for the state
-    // nodes has no physical-view radius (the physical view cannot draw it): its physical nodes enclose their state nodes.
+    // World mode: each physical node's drawn radius, from the one the physical view resolves. A per-node array sized for
+    // the state nodes has no physical-view radius (the physical view cannot draw it): its physical nodes enclose their
+    // state nodes.
     const world = sizeMode === "world";
-    const physicalRadii = world && !(spec instanceof Float32Array && spec.length !== sg.physicalCount) ? resolveNodeRadii(sg.physical, spec) : null;
-    // A new spec object that resolves to the same radii (an app passing an equal spec on every style() call) keeps
-    // the packing, and with it the state nodes the user dragged: O(S + P), once per style() call.
-    if (keep && sameValues(resolvedRadii, keep.resolvedRadii) && (!physicalRadii || (this.containerRadii && sameValues(physicalRadii, this.containerRadii)))) {
+    const physicalRadii = world && !(spec instanceof Float32Array && spec.length !== sg.physicalCount) ? resolveNodeRadii(sg.physical, spec).map(drawnPhysicalRadius) : null;
+    // A style() call that left the radii as they were (it set something else, or an equal spec) keeps the packing.
+    if (keep && sameRadii(resolvedRadii, keep.resolvedRadii) && (!physicalRadii || (this.containerRadii && sameRadii(physicalRadii, this.containerRadii)))) {
       keep.spec = spec;
       return keep;
     }
@@ -2404,10 +2412,9 @@ export class Network extends BaseEngine {
     const fit = 1 - BOTH_PADDING_SHARE;
     for (let p = 0; p < sg.physicalCount; p++) {
       const r = packed[p] ?? 0;
-      // A physical-view radius of 0 (or negative or NaN) draws the physical node and its state nodes at 0; a packed
-      // radius of 0 (no state nodes, or all of radius 0 at offset 0) leaves its state nodes at 0.
-      const v = physicalRadii ? (physicalRadii[p] ?? 0) : r / fit;
-      const target = v > 0 && Number.isFinite(v) ? v : 0;
+      // A drawn radius of 0 draws the physical node's state nodes at 0 too; a packed radius of 0 (no state nodes, or
+      // all of radius 0 at offset 0) leaves its state nodes at 0.
+      const target = physicalRadii ? (physicalRadii[p] ?? 0) : drawnPhysicalRadius(r / fit);
       const f = r > 0 ? (fit * target) / r : 0;
       for (let i = starts[p] ?? 0, end = starts[p + 1] ?? 0; i < end; i++) {
         const s = states[i] ?? 0;
@@ -2447,6 +2454,7 @@ export class Network extends BaseEngine {
   style(style: NetworkStyle): this {
     this.styleOpts = { ...this.styleOpts, ...style };
     this.resolvedCache = null; // radii/colours/sizeMode changed
+    if (this.bothPack) this.bothPack.spec = null; // the same spec object may resolve to new radii (#524)
     if (this.activeView === "both") this.syncBoth(); // #509: re-packed when the radii or the sizeMode changed
     this.stateFills = null; // a style() call is where a fill accessor's colours are captured again (#494)
     this.linkColors = null; // the link colour is captured once per style() call

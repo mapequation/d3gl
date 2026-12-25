@@ -4,6 +4,9 @@
     "jsx": "react-jsx",
     "noEmit": true,
     "resolveJsonModule": true,
+    // The base's, plus WeakRef: used on the WebGL path only. It needs Chrome 84 or Firefox 79, newer than WebGL2
+    // (Chrome 56, Firefox 51) but no newer than luma.gl's own syntax (`||=`: Chrome 85, Firefox 79).
+    "lib": ["ES2020", "ES2021.WeakRef", "DOM"],
     // Global (ambient) types the library may use, listed so that @types/node (tests only) never leaks into it.
     "types": ["geojson"]
   },

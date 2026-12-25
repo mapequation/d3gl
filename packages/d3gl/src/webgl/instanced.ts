@@ -228,9 +228,40 @@ function writePieColumn<T extends ArrayBufferView>(buffer: Buffer, arr: T, last:
   return writeIfChanged(buffer, arr, last);
 }
 
-/** Border-column uploads of the instanced circles (#513), for the per-frame guards: one per `borders` or
- *  `borderColors` array written to its buffer. A frame whose border columns are the arrays last written adds 0. */
-export const borderColumnStats = { writes: 0 };
+/** Style-column uploads of the instanced circles (#513, #524), for the per-frame guards: one per `radii`, `colors`,
+ *  `borders` or `borderColors` array written to its buffer. A frame that hands over the arrays last written adds 0. */
+export const circleColumnStats = { writes: 0 };
+
+/**
+ * {@link writeIfChanged} for the circle lane's style columns, counting into {@link circleColumnStats}. The array last
+ * written is held weakly: a full-detail network hands out the same columns on every position frame and keeps them
+ * itself, while an LOD cut builds new ones per frame, which must not outlive their upload (8-16 B per drawn circle).
+ */
+function writeCircleColumn<T extends Float32Array | Uint8Array>(buffer: Buffer, arr: T, last: WeakRef<T> | undefined): WeakRef<T> {
+  if (last?.deref() === arr) return last;
+  circleColumnStats.writes++;
+  buffer.write(arr);
+  return new WeakRef(arr);
+}
+
+/** The style columns an {@link InstancedCircles} last wrote, for {@link writeCircleColumn}. */
+interface WrittenCircleColumns {
+  radii: WeakRef<Float32Array>;
+  colors: WeakRef<Uint8Array>;
+  borders?: WeakRef<Float32Array>;
+  borderColors?: WeakRef<Uint8Array>;
+}
+
+/** The record of buffers just created from `data`'s columns. */
+function writtenCircleColumns(data: InstancedCirclesData): WrittenCircleColumns {
+  circleColumnStats.writes += data.borders ? 4 : 2;
+  return {
+    radii: new WeakRef(data.radii),
+    colors: new WeakRef(data.colors),
+    borders: data.borders && new WeakRef(data.borders),
+    borderColors: data.borderColors && new WeakRef(data.borderColors),
+  };
+}
 
 /** The value a vec2 offset attribute reads without a buffer: a WebGL constant attribute, shared and never written. */
 const ZERO_OFFSET = new Float32Array(2);
@@ -360,10 +391,9 @@ export class InstancedCircles {
   private color: Buffer;
   private border: Buffer;
   private borderColor: Buffer;
-  /** Last-uploaded border columns (#513), the {@link writeIfChanged} skip: the network's no-LOD cache hands out
-   *  the same flow-border / node-border arrays on every position frame, so they upload once per style version. */
-  private lastBorders: Float32Array | undefined;
-  private lastBorderColors: Uint8Array | undefined;
+  /** The style columns last uploaded (#513, #524): a full-detail network hands out the same radii, fill colours and
+   *  borders on every position frame, so they upload once per style version. */
+  private written: WrittenCircleColumns;
   /** Per-instance offset from the centre (#509); the constant zero without one. */
   private readonly offset = new OffsetColumn("a_offset");
   private hl: HighlightBuffers;
@@ -381,9 +411,7 @@ export class InstancedCircles {
     // zero-filled, so a_border = 0 and the shader draws a plain filled disc (unchanged appearance).
     this.border = device.createBuffer({ data: data.borders ?? new Float32Array(data.count) });
     this.borderColor = device.createBuffer({ data: data.borderColors ?? new Uint8Array(data.count * 4) });
-    this.lastBorders = data.borders;
-    this.lastBorderColors = data.borderColors;
-    borderColumnStats.writes += data.borders ? 2 : 0;
+    this.written = writtenCircleColumns(data);
     this.hl = new HighlightBuffers(device, data); // #162 shader highlight (a_group / a_selected)
     this.uniforms = {
       u_transform: clipFromView({ k: 1, x: 0, y: 0 }, width || 1, height || 1),
@@ -475,9 +503,7 @@ export class InstancedCircles {
       this.color = grownBuffer(device, data.colors, data.count, this._capacity);
       this.border = grownBuffer(device, data.borders ?? new Float32Array(data.count), data.count, this._capacity);
       this.borderColor = grownBuffer(device, data.borderColors ?? new Uint8Array(data.count * 4), data.count, this._capacity);
-      this.lastBorders = data.borders;
-      this.lastBorderColors = data.borderColors;
-      borderColumnStats.writes += data.borders ? 2 : 0;
+      this.written = writtenCircleColumns(data);
       // Re-bind all attributes on the model (the buffer objects changed).
       this.model.setAttributes({
         a_center: this.center,
@@ -491,14 +517,12 @@ export class InstancedCircles {
       // Sub-update: upload only the filled portion of the scratch buffers. An empty update (a highlight lane
       // with nothing highlighted, #478) writes nothing: the layer keeps its buffers and draws nothing.
       this.center.write(data.centers);
-      this.radius.write(data.radii);
-      this.color.write(data.colors);
+      const written = this.written;
+      written.radii = writeCircleColumn(this.radius, data.radii, written.radii);
+      written.colors = writeCircleColumn(this.color, data.colors, written.colors);
       if (data.borders && data.borderColors) {
-        // Skipped while the arrays are the ones last uploaded (#513): a position frame's cached border columns.
-        if (data.borders !== this.lastBorders) borderColumnStats.writes++;
-        if (data.borderColors !== this.lastBorderColors) borderColumnStats.writes++;
-        this.lastBorders = writeIfChanged(this.border, data.borders, this.lastBorders);
-        this.lastBorderColors = writeIfChanged(this.borderColor, data.borderColors, this.lastBorderColors);
+        written.borders = writeCircleColumn(this.border, data.borders, written.borders);
+        written.borderColors = writeCircleColumn(this.borderColor, data.borderColors, written.borderColors);
       }
       this.hl.write(data); // #162 refresh group/selected for the new frame's instances
     }
