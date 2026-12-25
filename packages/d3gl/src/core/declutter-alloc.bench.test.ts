@@ -165,8 +165,9 @@ describe("#233 declutterScreen byte-identity with the closure-based reference", 
       ignore?: (i: number, j: number) => boolean;
       winners: boolean;
     }[] = [
-      // The network LOD frontier shape (per-glyph radius, importance order, cross-fade ignore).
       { name: "per-glyph radius + order + ignore + winners", radius: rad, order, ignore, winners: true },
+      // The network LOD frontier shape (columns already in visit order, cross-fade ignore, #365).
+      { name: "per-glyph radius, index order + ignore", radius: rad, ignore, winners: false },
       { name: "per-glyph radius, index order", radius: rad, winners: true },
       // The geo/map and plot points-lane shape (uniform half-spacing radius).
       { name: "uniform radius", radius: 3.25, winners: true },
@@ -241,11 +242,13 @@ describe.skipIf(!RUN)("#233 declutterScreen transient allocation", () => {
     const N = BENCH_N;
     const { sx, sy, rad, order } = fixture(N);
     const winners = new Int32Array(N);
-    // The two per-frame caller shapes: per-glyph radius + order + winners (network LOD frontier)
-    // and uniform radius, index order (geo/map declutter, plot points lane).
-    const cases: { name: string; radius: ArrayLike<number> | number; order?: Uint32Array }[] = [
-      { name: "per-glyph radius + order + winners", radius: rad, order },
-      { name: "uniform radius", radius: 3.25 },
+    // The per-frame caller shapes: per-glyph radius in index order (the network LOD frontier, whose
+    // columns are already in visit order, #365) and uniform radius (geo/map declutter, plot points
+    // lane); plus every optional input of the per-glyph form at once.
+    const cases: { name: string; radius: ArrayLike<number> | number; order?: Uint32Array; winners?: Int32Array }[] = [
+      { name: "per-glyph radius", radius: rad },
+      { name: "per-glyph radius + order + winners", radius: rad, order, winners },
+      { name: "uniform radius + winners", radius: 3.25, winners },
     ];
     const WARMUP = 8;
     const FRAMES = 16;
@@ -253,7 +256,7 @@ describe.skipIf(!RUN)("#233 declutterScreen transient allocation", () => {
     for (const c of cases) {
       const out = new Uint8Array(N);
       const scratch = declutterScratch(); // warmed below — grid growth happens before the bracket
-      const run = (): Uint8Array => declutterScreen(N, sx, sy, c.radius, c.order, W, H, 1, out, scratch, undefined, winners);
+      const run = (): Uint8Array => declutterScreen(N, sx, sy, c.radius, c.order, W, H, 1, out, scratch, undefined, c.winners);
       // Collect BEFORE the warm-up, never between it and the measured calls. On V8 12 (Node 22, the
       // CI runtime) a full GC can throw away the code the warm-up produced: optimized code that
       // embeds an object the GC collects is deoptimized ("weak objects" — e.g. the `ignore` closure

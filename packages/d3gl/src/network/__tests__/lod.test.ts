@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   buildLODTree,
+  buildMortonLODTree,
   buildSpatialLODTree,
   computeLODGeometry,
   computeLODPositions,
@@ -9,8 +10,10 @@ import {
   lodTreeFromTopology,
   cut,
   declutterFrontier,
+  makeDeclutterFrontierScratch,
   pickFrontier,
 } from "../lod.js";
+import { declutterScreen, declutterScratch } from "../../core/declutter.js";
 import { buildHierarchy, multilevelSeed } from "../coarsen.js";
 import { lodGeometryViews, lodGeometryByteLength, makeLODGeometry } from "../worker-protocol.js";
 import { frontierCircles, superEdges } from "../glyphs.js";
@@ -387,6 +390,59 @@ describe("declutterFrontier", () => {
         expect(dist).toBeGreaterThanOrEqual(tree.radius[ga]! + tree.radius[gb]! - 1e-6); // no overlap
       }
     }
+  });
+
+  // The greedy pass visits glyphs by importance, which is a random walk over the frontier: with the
+  // projected columns in frontier order every candidate read missed the cache on a large frontier (#365).
+  it("projects in visit order, so the greedy pass reads its candidates sequentially, and keeps the same set", () => {
+    const N = 6000;
+    let s = 11 >>> 0;
+    const rng = (): number => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const positions = Float32Array.from({ length: 2 * N }, () => rng() * 440 - 20); // some centres off-screen
+    const radii = Float32Array.from({ length: N }, () => (rng() < 0.05 ? 5 + rng() * 21 : 2 + rng()));
+    const weights = Float32Array.from({ length: N }, () => Math.floor(rng() * 500)); // ties: the frontier order decides
+    const tree = buildMortonLODTree(positions, N);
+    computeLODPositions(tree, positions);
+    computeLODStyle(tree, radii, weights);
+    // Leaves plus their aggregates, the parent + child pairs a cross-fade puts on screen together.
+    const frontier = Uint32Array.from({ length: tree.size }, (_, i) => tree.size - 1 - i);
+    const F = frontier.length;
+    const t = { k: 1.25, x: 3, y: -2 };
+    const at = (column: ArrayLike<number>, i: number): number => column[frontier[i] ?? -1] ?? NaN;
+    const parent = tree.parent ?? new Int32Array(0);
+    const isAncestor = (a: number, b: number): boolean => {
+      for (let p = parent[b] ?? -1; p >= 0; p = parent[p] ?? -1) if (p === a) return true;
+      return false;
+    };
+
+    const scratch = makeDeclutterFrontierScratch();
+    const keptCounts: number[] = [];
+    for (const fadeAlpha of [undefined, new Float32Array(F).fill(0.5)]) {
+      for (const screenSized of [true, false]) {
+        const name = `${fadeAlpha ? "cross-fade" : "no fade"}, ${screenSized ? "screen" : "world"} radii`;
+        const got = declutterFrontier(tree, frontier, t, 500, 500, { screenSized, k: t.k, maxAggregateRadius: 26, spacing: 1, fadeAlpha }, scratch);
+
+        // Reference: columns in frontier order, visited through a comparator-sorted importance order.
+        const px = Float64Array.from(frontier, (_, i) => at(tree.cx, i) * t.k + t.x);
+        const py = Float64Array.from(frontier, (_, i) => at(tree.cy, i) * t.k + t.y);
+        const pr = Float64Array.from(frontier, (g, i) => (g < N ? at(tree.radius, i) : Math.min(at(tree.radius, i), 26)) * (screenSized ? 1 : t.k));
+        const order = Uint32Array.from({ length: F }, (_, i) => i).sort((a, b) => at(tree.weight, b) - at(tree.weight, a) || a - b);
+        const ignore = fadeAlpha
+          ? (i: number, j: number): boolean => isAncestor(frontier[i] ?? -1, frontier[j] ?? -1) || isAncestor(frontier[j] ?? -1, frontier[i] ?? -1)
+          : undefined;
+        const flags = declutterScreen(F, px, py, pr, order, 500, 500, 1, new Uint8Array(F), declutterScratch(), ignore);
+        expect(Array.from(got), `${name}: kept set`).toEqual(Array.from(frontier).filter((_, i) => flags[i] === 1));
+        keptCounts.push(got.length);
+
+        for (const [column, want] of [[scratch.px, px], [scratch.py, py], [scratch.pr, pr]] as const) {
+          const outOfOrder = order.findIndex((i, v) => column[v] !== want[i]);
+          expect(outOfOrder, `${name}: first projected column entry not in visit order`).toBe(-1);
+        }
+      }
+    }
+    // The fixture exercises both: declutter hides most glyphs, and the ancestor exemption keeps more.
+    expect(keptCounts[0]).toBeLessThan(F / 2);
+    expect(keptCounts[2]).toBeGreaterThan(keptCounts[0] ?? Infinity);
   });
 });
 

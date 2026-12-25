@@ -1605,6 +1605,16 @@ export function makeSuperEdgesScratch(): SuperEdgesScratch {
 }
 
 /**
+ * Whether a glyph centred at `(x, y)` is off-screen: both super-edge gathers draw a link toward a glyph that
+ * is not drawn only if this holds. A module function that takes the coordinates, because the gathers' walks
+ * call it once per link that leaves the drawn set: as a closure over the tree it cost {@link superEdges}
+ * 5-10% of its time on partly zoomed-in views (#404).
+ */
+export function offScreen(x: number, y: number, view: { minX: number; maxX: number; minY: number; maxY: number }): boolean {
+  return x < view.minX || x > view.maxX || y < view.minY || y > view.maxY;
+}
+
+/**
  * Instanced LOD **super-edges**, unified across tree types and link styles (#104 N6). Links are
  * gathered from the tree's directed, flow-weighted super-edge CSR — built identically for a coarsening
  * tree and a module tree (so the edge-LOD logic is one path, not two). A visible node keeps an edge to
@@ -1648,7 +1658,7 @@ export function superEdges(
   // A neighbour is drawable if it's on the frontier, or its centroid is off-screen (the edge just exits
   // the view toward a real node) — an O(1) test, no cull margin needed. Off-frontier *on-screen*
   // neighbours (collapsed↔expanded) are skipped.
-  const offScreen = (h: number): boolean => tree.cx[h]! < view.minX || tree.cx[h]! > view.maxX || tree.cy[h]! < view.minY || tree.cy[h]! > view.maxY;
+  const { cx, cy } = tree;
   // Lift pairs (#325) join nodes at different depths. The shallower endpoint's rows hold one per lift level
   // for the same edge, so toward a NON-present neighbour a pair is followed only from its deeper end —
   // `deeper(h, g)` skips it from the shallower one. (No `depth` — a hand-built CSR — ⇒ all same-depth.)
@@ -1682,7 +1692,7 @@ export function superEdges(
       x = up[x]!;
       if (seen[x] === gen) return; // a present node on the way (a cross-fade band): it draws its own pair
     }
-    if (!offScreen(x)) return; // on-screen: the off-screen rule does not follow it
+    if (!offScreen(cx[x]!, cy[x]!, view)) return; // on-screen: the off-screen rule does not follow it
     const ca = shallowA ? s : x;
     const cb = shallowA ? x : s;
     const row = claimed.findOrAdd(ca, cb, claims, sc.claimA, sc.claimB);
@@ -1711,7 +1721,7 @@ export function superEdges(
   // between the circles' centres instead, so its flow is still drawn.
   const anc = style.anchor;
   let anchorStart = Infinity;
-  const anchored = (x: number): boolean => seen[x] === -gen && !offScreen(x);
+  const anchored = (x: number): boolean => seen[x] === -gen && !offScreen(cx[x]!, cy[x]!, view);
   const ends = new Float64Array(4);
   const circle = new Float64Array(3);
   const anchorEnds = (a: number, b: number): void => {
@@ -1776,7 +1786,7 @@ export function superEdges(
         pushEdge(g, h, flw[p]!);
         if (reciprocal) pairLast();
         if (dep !== undefined && dep[h] !== dep[g]) claim(g, h, flw[p]!); // a lift pair
-      } else if (offScreen(h) && !deeper(h, g)) {
+      } else if (offScreen(cx[h]!, cy[h]!, view) && !deeper(h, g)) {
         pushEdge(g, h, flw[p]!);
       }
     }
@@ -1792,7 +1802,7 @@ export function superEdges(
       const g = frontier[i]!;
       for (let p = inOff[g]!; p < inOff[g + 1]!; p++) {
         const s = inSrc[p]!;
-        if (seen[s] !== gen && offScreen(s) && !deeper(s, g)) {
+        if (seen[s] !== gen && offScreen(cx[s]!, cy[s]!, view) && !deeper(s, g)) {
           pushEdge(s, g, inFlw[p]!);
         }
       }
@@ -1847,7 +1857,7 @@ export function superEdges(
           if (merges(g, h)) sumPair(g, h, flw[p]!);
           continue;
         }
-        if (offScreen(h) || deeper(h, g)) continue; // off-screen: emitted above; deeper: projected from its own end
+        if (offScreen(cx[h]!, cy[h]!, view) || deeper(h, g)) continue; // off-screen: emitted above; deeper: projected from its own end
         const c = coverOf(h);
         if (c >= 0 && c !== g) sumPair(g, c, flw[p]!);
       }
@@ -1858,7 +1868,7 @@ export function superEdges(
         const g = frontier[i]!;
         for (let p = inOff[g]!; p < inOff[g + 1]!; p++) {
           const s = inSrc[p]!;
-          if (seen[s] === gen || offScreen(s) || deeper(s, g)) continue; // present: from its out-walk; off-screen: handled above
+          if (seen[s] === gen || offScreen(cx[s]!, cy[s]!, view) || deeper(s, g)) continue; // present: from its out-walk; off-screen: handled above
           const c = coverOf(s);
           if (c >= 0 && c !== g) sumPair(c, g, inFlw[p]!);
         }
@@ -1897,7 +1907,7 @@ export function superEdges(
       const rep = (x: number): number => {
         const c = coverOf(x);
         if (c >= 0) return c;
-        return anchored(x) || offScreen(x) ? x : -1;
+        return anchored(x) || offScreen(cx[x]!, cy[x]!, view) ? x : -1;
       };
       // In a cross-fade band a present module can hold an expanded one; a link to it would point inward.
       const inside = (a: number, h: number): boolean => {

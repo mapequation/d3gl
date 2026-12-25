@@ -2858,7 +2858,7 @@ export interface DeclutterOptions {
  * until the next call with the same scratch.
  */
 export interface DeclutterFrontierScratch {
-  /** Projected screen centres + on-screen draw radii, parallel to the frontier. */
+  /** Projected screen centres + on-screen draw radii, in visit (descending importance) order. */
   px: Float64Array;
   py: Float64Array;
   pr: Float64Array;
@@ -2871,11 +2871,12 @@ export interface DeclutterFrontierScratch {
   keyBits2: Uint32Array;
   /** Frontier-index visit order; the `[0, F)` prefix is sorted descending by `key` each call. */
   order: Uint32Array;
-  /** Radix scatter partner for `order`. */
+  /** Radix scatter partner for `order`. After the sort, whichever of the two doesn't hold the result
+   *  holds its inverse (frontier index → visit rank). */
   order2: Uint32Array;
   /** Per-pass byte histogram / running offsets for the radix sort. */
   counts: Uint32Array;
-  /** Kept flags from {@link declutterScreen} (fully rewritten each call — no clearing needed). */
+  /** Kept flags from {@link declutterScreen}, in visit order (fully rewritten each call — no clearing needed). */
   kept: Uint8Array;
   /** Uniform-grid scratch for the shared {@link declutterScreen} engine. */
   grid: DeclutterScratch;
@@ -2988,34 +2989,43 @@ export function declutterFrontier(
   const pr = sc.pr;
   const key = sc.key;
 
+  // Visit in descending importance so the most important glyph in a cluster survives. Stable radix
+  // index sort on the flat key array's bit pattern — the same permutation the stable boxed comparator
+  // over tree.weight produced, at O(F) with zero allocation (see the sorter's doc).
+  for (let i = 0; i < F; i++) {
+    sc.order[i] = i;
+    key[i] = tree.weight[frontier[i]!]!;
+  }
+  const order = sortOrderByWeightDesc(sc, F);
+  // The inverse (frontier index → visit rank) takes over the sort's partner array, free from here on.
+  const rank = order === sc.order ? sc.order2 : sc.order;
+  for (let v = 0; v < F; v++) rank[order[v]!] = v;
+
   // Project each glyph to screen and resolve its on-screen draw radius (matching frontierCircles),
-  // gathering the sort key (importance) in the same pass.
+  // into its visit slot: the greedy pass then reads its candidates front to back, instead of jumping
+  // around columns larger than the cache (#365). Walk the frontier in its own order and scatter the
+  // writes: gathering from the tree in visit order was slower at 1M glyphs.
   for (let i = 0; i < F; i++) {
     const g = frontier[i]!;
+    const v = rank[i]!;
     const drawn = g < tree.leafCount ? tree.radius[g]! : Math.min(tree.radius[g]!, maxAgg);
-    pr[i] = opts.screenSized ? drawn : drawn * opts.k;
-    px[i] = tree.cx[g]! * t.k + t.x;
-    py[i] = tree.cy[g]! * t.k + t.y;
-    key[i] = tree.weight[g]!;
+    pr[v] = opts.screenSized ? drawn : drawn * opts.k;
+    px[v] = tree.cx[g]! * t.k + t.x;
+    py[v] = tree.cy[g]! * t.k + t.y;
   }
 
-  // Visit in descending importance so the most important glyph in a cluster survives, then run the
-  // shared greedy declutter (one engine across backends + the geo layers — see core/declutter).
-  // Stable radix index sort on the flat key array's bit pattern — the same permutation the stable
-  // boxed comparator over tree.weight produced, at O(F) with zero allocation (see the sorter's doc).
-  for (let i = 0; i < F; i++) sc.order[i] = i;
-  const order = sortOrderByWeightDesc(sc, F);
+  // The shared greedy declutter (one engine across backends + the geo layers — see core/declutter).
   // Cross-fade (#133): a transitioning glyph ignores its ANCESTOR as an occluder, so a fading parent
   // doesn't cull its fading-in children — but children still declutter against siblings (and the parent
   // still occludes unrelated glyphs). Only the fade adds a parent+child pair to the frontier (it's
   // otherwise an antichain), so ancestry alone identifies the pairs; gate on the fade pass for zero cost.
   const par = opts.fadeAlpha ? tree.parent : undefined;
-  const ignore = par ? (i: number, j: number) => onSamePath(frontier[i]!, frontier[j]!, par) : undefined;
-  const kept = declutterScreen(F, px, py, pr, order, width, height, spacing, sc.kept, sc.grid, ignore);
+  const ignore = par ? (v: number, u: number) => onSamePath(frontier[order[v]!]!, frontier[order[u]!]!, par) : undefined;
+  const kept = declutterScreen(F, px, py, pr, undefined, width, height, spacing, sc.kept, sc.grid, ignore);
 
   const out = sc.out;
   let n = 0;
-  for (let i = 0; i < F; i++) if (kept[i]) out[n++] = frontier[i]!;
+  for (let i = 0; i < F; i++) if (kept[rank[i]!]) out[n++] = frontier[i]!;
   return out.subarray(0, n);
 }
 
