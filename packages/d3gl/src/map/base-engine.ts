@@ -34,6 +34,8 @@ function isContinuousInput(source: Event | null | undefined): boolean {
 export interface HoverHit {
   layer: string;
   id: string | number;
+  /** The layer's datum for the id; a network's `NetworkHit` or `NetworkLinkHit`. Null in a `selection()` entry whose id
+   *  the layer does not have (a selected module after `lod(false)`). */
   datum: unknown;
   /**
    * Underlying source ids this hit represents — for inspecting what an aggregate/decluttered glyph
