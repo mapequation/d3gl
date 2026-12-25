@@ -151,57 +151,67 @@ function buildGroups(
   clipSources: readonly VectorLayer[] = layers,
 ): void {
   for (const layer of layers) {
-    const screenMode = layer.sizeMode === "screen";
-
     // A clipPath def referencing the named clip layer's silhouette.
     let clipAttr = "";
     if (layer.clipTo) {
       const src = clipSources.find((l) => l.name === layer.clipTo);
       if (src) {
-        const id = `clip-${layer.name}`;
-        const shapes = src.drawables
-          .filter((d) => (d.flags & 1) !== 0)
-          .map((d) => {
-            if (d.circles.length > 0) {
-              return d.circles.map((c) => `<circle cx="${c.x}" cy="${c.y}" r="${c.r}" />`).join("");
-            }
-            return `<path d="${pathD(d)}" />`;
-          })
-          .join("");
-        defs.push(`<clipPath id="${id}">${shapes}</clipPath>`);
+        const id = clipId(layer);
+        defs.push(`<clipPath id="${id}">${clipShapes(src.drawables)}</clipPath>`);
         clipAttr = ` clip-path="url(#${id})"`;
       }
     }
 
-    if (screenMode) {
-      // Screen sizeMode: circles and anchored glyphs render at constant pixel size in an
-      // untransformed group; non-anchored paths stay in the transformed group but with a
-      // constant pixel stroke width (divide by k, which the group's scale(k) re-multiplies).
-      const screenEls: string[] = [];
-      const worldEls: string[] = [];
-      for (const d of layer.drawables) {
-        if ((d.flags & 1) === 0) continue;
-        const fill = d.fill[3] > 0 ? rgba(d.fill) : "none";
-        if (d.circles.length > 0) {
-          const sa = strokeAttrs(d, d.lineWidth);
-          screenEls.push(d.circles.map((c) => `<circle cx="${t.k * c.x + t.x}" cy="${t.k * c.y + t.y}" r="${c.r}" fill="${fill}"${sa} />`).join(""));
-        } else if (d.anchor) {
-          const [ax, ay] = d.anchor;
-          const sa = strokeAttrs(d, d.lineWidth);
-          screenEls.push(`<path d="${pathDScreen(d, ax, ay, t.k * ax + t.x, t.k * ay + t.y)}" fill="${fill}"${sa} />`);
-        } else {
-          const sa = strokeAttrs(d, d.lineWidth / t.k);
-          worldEls.push(`<path d="${pathD(d)}" fill="${fill}"${sa} />`);
-        }
+    // Written even when empty, so an append finds its group by the layer's position (#82).
+    const { world, screen } = layerElements(layer, layer.drawables, t);
+    groups.push(`<g${clipAttr}>${world}</g>`);
+    if (layer.sizeMode === "screen") screenCircleGroups.push(`<g>${screen}</g>`);
+  }
+}
+
+/** The id of the clipPath def that clips `layer`. */
+export function clipId(layer: VectorLayer): string {
+  return `clip-${layer.name}`;
+}
+
+/** The clip silhouette of a clip layer's `drawables`: the contents of a clipPath def. */
+export function clipShapes(drawables: readonly DrawableVector[]): string {
+  return drawables
+    .filter((d) => (d.flags & 1) !== 0)
+    .map((d) => {
+      if (d.circles.length > 0) {
+        return d.circles.map((c) => `<circle cx="${c.x}" cy="${c.y}" r="${c.r}" />`).join("");
       }
-      if (worldEls.length) groups.push(`<g${clipAttr}>${worldEls.join("")}</g>`);
-      if (screenEls.length) screenCircleGroups.push(`<g>${screenEls.join("")}</g>`);
+      return `<path d="${pathD(d)}" />`;
+    })
+    .join("");
+}
+
+/** The elements of some of a layer's `drawables` (all of them, or an appended tail), split into the
+ *  contents of the layer's `world` group and, for a screen sizeMode layer, of its `screen` group. */
+export function layerElements(layer: VectorLayer, drawables: readonly DrawableVector[], t: ViewTransform): { world: string; screen: string } {
+  if (layer.sizeMode !== "screen") {
+    return { world: drawables.filter((d) => (d.flags & 1) !== 0).map(drawableElements).join(""), screen: "" };
+  }
+  // Screen sizeMode: circles and anchored glyphs render at constant pixel size in an
+  // untransformed group; non-anchored paths stay in the transformed group but with a
+  // constant pixel stroke width (divide by k, which the group's scale(k) re-multiplies).
+  const screenEls: string[] = [];
+  const worldEls: string[] = [];
+  for (const d of drawables) {
+    if ((d.flags & 1) === 0) continue;
+    const fill = d.fill[3] > 0 ? rgba(d.fill) : "none";
+    if (d.circles.length > 0) {
+      const sa = strokeAttrs(d, d.lineWidth);
+      screenEls.push(d.circles.map((c) => `<circle cx="${t.k * c.x + t.x}" cy="${t.k * c.y + t.y}" r="${c.r}" fill="${fill}"${sa} />`).join(""));
+    } else if (d.anchor) {
+      const [ax, ay] = d.anchor;
+      const sa = strokeAttrs(d, d.lineWidth);
+      screenEls.push(`<path d="${pathDScreen(d, ax, ay, t.k * ax + t.x, t.k * ay + t.y)}" fill="${fill}"${sa} />`);
     } else {
-      const elements = layer.drawables
-        .filter((d) => (d.flags & 1) !== 0)
-        .map(drawableElements)
-        .join("");
-      groups.push(`<g${clipAttr}>${elements}</g>`);
+      const sa = strokeAttrs(d, d.lineWidth / t.k);
+      worldEls.push(`<path d="${pathD(d)}" fill="${fill}"${sa} />`);
     }
   }
+  return { world: worldEls.join(""), screen: screenEls.join("") };
 }

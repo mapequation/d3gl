@@ -1164,7 +1164,7 @@ export abstract class BaseEngine {
         sizeMode: spec.sizeMode,
       });
     } else {
-      backend?.updateLayer(name, this.renderLayer(spec)); // fallback: full re-upload (e.g. SVG)
+      backend?.updateLayer(name, this.renderLayer(spec)); // fallback: full re-upload
       this.render();
     }
   }
