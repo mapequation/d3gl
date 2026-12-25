@@ -5,7 +5,7 @@ import { atlasWidth, pingPong, type PingPong } from "./textures.js";
 import { beginPass, type PassUniforms } from "./passes/fullscreen.js";
 import { SegmentedReduce, segmentedReducePrograms, type RangeTarget, type ReduceMap } from "./passes/segmented-reduce.js";
 import { GridPyramid, gridPyramidPrograms } from "./passes/grid-pyramid.js";
-import { RepulsionPass, repulsionProgram, type RepulsionVariant } from "./passes/repulsion.js";
+import { RepulsionPass, repulsionProgram, type RepulsionPaths } from "./passes/repulsion.js";
 import { NestedIntegratePass, NestedPredictPass, nestedIntegrateProgram, nestedPredictProgram, type NestedSlotInputs } from "./passes/nested.js";
 import { COLLISION_STEPS, CollisionGrid, collisionGridProgramList, collisionGridSide, type CollisionInputs } from "./passes/collision.js";
 import { COLLISION_LIST_MAX } from "./collision-plan.js";
@@ -13,7 +13,7 @@ import { NestedComposePass, nestedComposeProgram } from "./passes/nested-compose
 import { GpuSprings, springPrograms, springVariant } from "./springs.js";
 import type { LayoutProgram } from "./programs.js";
 import type { NestedSpringInputs } from "./passes/attraction.js";
-import { SegmentTable, type SegmentRow } from "./segment-table.js";
+import { SegmentTable, type SegmentRow, type SolverSegments } from "./segment-table.js";
 import { TILE_MIN_SIDE, assertAtlasFits, packTiles, segmentSoftening, slotSegments, type SlotRange, type TileAtlas } from "./segments.js";
 import { NESTED_MAX_SLOTS, gpuNestedSlotNeed, type GpuLayoutNeed } from "./device-caps.js";
 import type { PackedPositions } from "./async-readback.js";
@@ -163,8 +163,8 @@ export interface NestedLayoutPlan {
 }
 
 /** The nested layout's repulsion variant: many segments, the exact loop and the tiles of `atlas`. */
-function nestedRepulsion(atlas: TileAtlas): RepulsionVariant {
-  return { singleSegment: false, levelCount: atlas.levels.length, exact: true };
+function nestedRepulsion(atlas: TileAtlas): RepulsionPaths {
+  return { levelCount: atlas.levels.length, exact: true };
 }
 
 /** The {@link NestedLayoutPlan} of `topo`. O(S log S) over S segments. */
@@ -336,7 +336,7 @@ export class GpuNestedLayout implements StreamSolver {
       programs.push(pyramid.scatter, pyramid.reduce);
     }
     programs.push(
-      repulsionProgram(nestedRepulsion(atlas)),
+      repulsionProgram({ ...nestedRepulsion(atlas), singleSegment: false }),
       ...springPrograms(springVariant({ springWeight: topo.linkWeight }, degree, true)),
       nestedPredictProgram(),
       nestedIntegrateProgram(),
@@ -477,8 +477,9 @@ export class GpuNestedLayout implements StreamSolver {
         { u_slotSeg: this.slotSeg, u_rad: this.radius, u_segSum: this.segments.stats },
       ];
       this.reduceUniforms["u_segTableWidth"] = tw;
-      this.pyramid = atlas.levels.length > 0 ? own(new GridPyramid(device, atlas, false)) : null;
-      this.repulsion = own(new RepulsionPass(device, nestedRepulsion(atlas)));
+      const solverSegments: SolverSegments = { singleSegment: false, table: this.segments, slotSeg: this.slotSeg };
+      this.pyramid = atlas.levels.length > 0 ? own(new GridPyramid(device, solverSegments, atlas)) : null;
+      this.repulsion = own(new RepulsionPass(device, solverSegments, nestedRepulsion(atlas)));
 
       const links: LayoutGraph = {
         nodeCount: slots,
@@ -606,8 +607,6 @@ export class GpuNestedLayout implements StreamSolver {
         posTex: this.pos.readTex,
         width: this.width,
         count: this.slots,
-        segments: this.segments,
-        slotSeg: this.slotSeg,
       });
       this.device.submit();
       return;
@@ -645,9 +644,7 @@ export class GpuNestedLayout implements StreamSolver {
       count: this.slots,
       width: this.width,
       theta: NESTED_THETA,
-      segments: this.segments,
       pyramid: this.pyramid,
-      slotSeg: this.slotSeg,
     });
     pass.end();
     this.device.submit();

@@ -5,14 +5,14 @@ import { atlasWidth, pingPong } from "./textures.js";
 import { PositionReadback } from "./position-readback.js";
 import { IntegratePass, integrateProgram } from "./passes/integrate.js";
 import { GpuSprings, springPrograms, springVariant, type SpringGraph } from "./springs.js";
-import { RepulsionPass, repulsionProgram, type RepulsionVariant } from "./passes/repulsion.js";
+import { RepulsionPass, repulsionProgram, type RepulsionPaths } from "./passes/repulsion.js";
 import { GridPyramid, gridPyramidPrograms } from "./passes/grid-pyramid.js";
 import { CenteringPass, centeringProgram } from "./passes/centering.js";
 import { beginPass, type PassViewport } from "./passes/fullscreen.js";
 import { FLAT_REDUCE_MAP, MULTILEVEL_REDUCE_MAP, SegmentedReduce, segmentedReducePrograms } from "./passes/segmented-reduce.js";
 import type { LayoutProgram } from "./programs.js";
 import type { PassUniforms } from "./passes/fullscreen.js";
-import { SegmentTable, type SegmentRow } from "./segment-table.js";
+import { SegmentTable, type SegmentRow, type SolverSegments } from "./segment-table.js";
 import {
   FLAT_TILE_MIN_SIDE,
   TILE_MIN_SIDE,
@@ -129,15 +129,14 @@ function solverShape(nodeCount: number, options: GpuForceLayoutOptions): SolverS
 }
 
 /**
- * The repulsion program a solver of `shape` compiles: for exactly the paths its segments take (the flat
+ * The repulsion paths a solver of `shape` compiles: exactly the paths its segments take (the flat
  * layout: one of the two), with the traversal stack sized by the pyramid's level count. A multilevel solver
  * (#353) compiles both: a seed level at or below exactMax takes the exact loop (mass-weighted), a larger one
  * its tile.
  */
-function repulsionVariant(shape: SolverShape, multilevel: boolean): RepulsionVariant {
+function repulsionPaths(shape: SolverShape, multilevel: boolean): RepulsionPaths {
   const levelCount = shape.atlas.levels.length;
   return {
-    singleSegment: shape.singleSegment,
     levelCount,
     exact: levelCount === 0 || multilevel || shape.segments.some((seg, s) => (shape.atlas.tiles[s] ?? null) === null && seg.count > 0),
     multilevel,
@@ -519,6 +518,9 @@ export class GpuForceLayout {
       };
     });
     this.segments = new SegmentTable(device, rows);
+    const solverSegments: SolverSegments = this.slotSeg
+      ? { singleSegment: false, table: this.segments, slotSeg: this.slotSeg }
+      : { singleSegment: true, table: this.segments };
     // A multilevel solver (#353) compiles the mass-reading passes with a uniform branch; the stand-in is
     // what they bind on the graph's own level, where the branch never samples it.
     this.unit = options.multilevel
@@ -531,11 +533,11 @@ export class GpuForceLayout {
     // The tile pyramid, only when some segment has a tile. Pre-created in the constructor (all its
     // textures + FBOs) so no per-tick allocation. A multilevel one (#353) scatters a seed level's masses and
     // builds its smaller tile in the atlas corner.
-    this.pyramid = atlas.levels.length > 0 ? new GridPyramid(device, atlas, singleSegment, multilevel ? { multilevel } : {}) : null;
+    this.pyramid = atlas.levels.length > 0 ? new GridPyramid(device, solverSegments, atlas, multilevel ? { multilevel } : {}) : null;
 
     this.integratePass = new IntegratePass(device);
-    this.repulsionPass = new RepulsionPass(device, repulsionVariant(shape, multilevel !== undefined), multilevel ? { multilevel } : {});
-    this.centeringPass = new CenteringPass(device, singleSegment);
+    this.repulsionPass = new RepulsionPass(device, solverSegments, repulsionPaths(shape, multilevel !== undefined), multilevel ? { multilevel } : {});
+    this.centeringPass = new CenteringPass(device, solverSegments);
     this.stop = new StopLatchPass(device);
     this.seedPasses = multilevel ? new SeedPasses(device) : null;
     this.moduleSprings = graph.moduleSprings ? new GpuModuleSprings(device, moduleSpringPlan(graph.moduleSprings), width) : null;
@@ -568,7 +570,7 @@ export class GpuForceLayout {
       const pyramid = gridPyramidPrograms(shape.singleSegment, multilevel);
       programs.push(pyramid.scatter, pyramid.reduce);
     }
-    programs.push(integrateProgram(), repulsionProgram(repulsionVariant(shape, multilevel)), centeringProgram(shape.singleSegment), stopLatchProgram());
+    programs.push(integrateProgram(), repulsionProgram({ ...repulsionPaths(shape, multilevel), singleSegment: shape.singleSegment }), centeringProgram(shape.singleSegment), stopLatchProgram());
     if (multilevel) programs.push(...SeedPasses.programs());
     if (graph.moduleSprings) programs.push(...moduleSpringPrograms(graph.moduleSprings));
     return programs;
@@ -822,16 +824,12 @@ export class GpuForceLayout {
         posTex: this.pos.readTex,
         width: this.width,
         count: this.count,
-        segments: this.segments,
-        slotSeg: this.slotSeg,
       });
     } else if (level.seedTile) {
       this.pyramid?.build({
         posTex: this.pos.readTex,
         width: this.width,
         count: level.count,
-        segments: this.segments,
-        slotSeg: this.slotSeg,
         grid: level.seedTile.side,
         mass: level.mass,
       });
@@ -888,18 +886,13 @@ export class GpuForceLayout {
       count: level.count,
       width: this.width,
       theta: this.params.theta,
-      segments: this.segments,
       pyramid: this.pyramid,
-      slotSeg: this.slotSeg,
       mass: level.mass,
     });
 
     // Centering: pull every node toward its segment's centroid (the reduction's stats above — mass-weighted
     // on a seed level) with the segment's centering strength.
-    this.centeringPass.run(forcePass, this.pos.readTex, this.segments, {
-      count: level.count,
-      width: this.width,
-    }, this.slotSeg);
+    this.centeringPass.run(forcePass, { posTex: this.pos.readTex, count: level.count, width: this.width });
 
     // Module-link springs (#455): each leaf takes the accelerations of the endpoints enclosing it.
     if (level === this.finest) this.moduleSprings?.draw(forcePass);

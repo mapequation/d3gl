@@ -2,7 +2,7 @@ import type { Device, Texture, RenderPass } from "@luma.gl/core";
 import type { Model } from "@luma.gl/engine";
 import type { GridPyramid } from "./grid-pyramid.js";
 import { SLOT_TEXEL_GLSL } from "../textures.js";
-import { SEGMENT_OF_GLSL, segmentDefines, type SegmentTable } from "../segment-table.js";
+import { SEGMENT_OF_GLSL, segmentDefines, slotSegBinding, type SolverSegments } from "../segment-table.js";
 import { ADDITIVE_BLEND, fullScreenProgram, layoutModel, type PassUniforms } from "./fullscreen.js";
 import type { LayoutProgram } from "../programs.js";
 
@@ -81,10 +81,8 @@ import type { LayoutProgram } from "../programs.js";
 // Padded texels (slot ≥ u_count) write a neutral 0 and RETURN: `discard` does not end the invocation
 // on ANGLE Metal (LOG.md, #350), and both paths loop over texture data.
 
-/** Which repulsion paths and segment lookup a program is compiled for — fixed per layout. */
-export interface RepulsionVariant {
-  /** S = 1 (the flat layout): the segment id is the constant 0, no `slotSeg` texture. */
-  singleSegment: boolean;
+/** Which repulsion paths a program is compiled for — fixed per layout. */
+export interface RepulsionPaths {
   /**
    * Pyramid levels of the tile atlas (log2 of the largest tile side + 1), or 0 when no segment has a
    * tile — then the traversal is not compiled and no pyramid sampler is declared.
@@ -97,6 +95,12 @@ export interface RepulsionVariant {
    * loop, slot i's own in the traversal (#403) — as a uniform branch the graph's own level skips.
    */
   multilevel?: boolean;
+}
+
+/** What a repulsion program is compiled for: its paths and its segment lookup. */
+export interface RepulsionVariant extends RepulsionPaths {
+  /** S = 1 (the flat layout): the segment id is the constant 0, no `slotSeg` texture. */
+  singleSegment: boolean;
 }
 
 /** The fragment shader of a {@link RepulsionVariant}. */
@@ -314,12 +318,8 @@ export interface RepulsionInput {
   width: number;
   /** Barnes-Hut opening angle θ (the pass squares it internally). */
   theta: number;
-  /** The segment table (info, param, and this tick's box). */
-  segments: SegmentTable;
-  /** The tile pyramid, built this tick — required when the variant has tiles. */
+  /** The tile pyramid, built this tick — required when the pass has tiles. */
   pyramid: GridPyramid | null;
-  /** Segment id per slot — required when the variant has more than one segment. */
-  slotSeg: Texture | null;
   /** A mass-weighted seed level's per-slot masses (#353), or null. Only on a `multilevel` pass. */
   mass?: Texture | null;
 }
@@ -327,7 +327,7 @@ export interface RepulsionInput {
 /** Options of a {@link RepulsionPass}. */
 export interface RepulsionOptions {
   /**
-   * Compile the mass fetch for seed levels (#353, {@link RepulsionVariant.multilevel}); `unit` is bound in
+   * Compile the mass fetch for seed levels (#353, {@link RepulsionPaths.multilevel}); `unit` is bound in
    * place of the masses when a draw has none (never sampled then).
    */
   multilevel?: { unit: Texture };
@@ -347,25 +347,33 @@ export function repulsionProgram(variant: RepulsionVariant): LayoutProgram {
 export class RepulsionPass {
   private readonly model: Model;
   private readonly uniforms: PassUniforms;
-  private readonly variant: RepulsionVariant;
+  /** Some segment has a tile: a draw traverses the pyramid. */
+  private readonly tiles: boolean;
   /** The stand-in bound as `u_mass` on a draw without masses (a multilevel pass only). */
   private readonly unit: Texture | null;
 
-  constructor(device: Device, variant: RepulsionVariant, opts: RepulsionOptions = {}) {
-    if (variant.multilevel && !opts.multilevel) throw new Error("RepulsionPass: a multilevel variant needs its unit-mass stand-in");
-    this.variant = variant;
-    this.unit = variant.multilevel ? (opts.multilevel?.unit ?? null) : null;
+  constructor(device: Device, segments: SolverSegments, paths: RepulsionPaths, opts: RepulsionOptions = {}) {
+    if (paths.multilevel && !opts.multilevel) throw new Error("RepulsionPass: a multilevel pass needs its unit-mass stand-in");
+    const { table, singleSegment } = segments;
+    this.tiles = paths.levelCount > 0;
+    this.unit = paths.multilevel ? (opts.multilevel?.unit ?? null) : null;
     this.uniforms = {
       u_count: 0,
       u_width: 1,
       u_pad: 1.01,
       u_theta2: 0,
-      u_tableWidth: 1,
-      u_levelOrigin: new Int32Array(Math.max(1, variant.levelCount) * 2),
+      u_tableWidth: table.width,
+      u_levelOrigin: new Int32Array(Math.max(1, paths.levelCount) * 2),
       ...(this.unit ? { u_massive: 0 } : {}),
     };
     // Additive blend: accumulate alongside attraction + centering.
-    this.model = layoutModel(device, repulsionProgram(variant), this.uniforms, ADDITIVE_BLEND);
+    this.model = layoutModel(device, repulsionProgram({ ...paths, singleSegment }), this.uniforms, ADDITIVE_BLEND);
+    this.model.setBindings({
+      u_segInfo: table.info,
+      u_segParam: table.param,
+      ...(this.tiles ? { u_segBox: table.box } : {}),
+      ...slotSegBinding(segments),
+    });
   }
 
   /** Draw one repulsion step into an already-open force-accumulation render pass. */
@@ -374,27 +382,17 @@ export class RepulsionPass {
     u["u_count"] = input.count;
     u["u_width"] = input.width;
     u["u_theta2"] = input.theta * input.theta;
-    u["u_tableWidth"] = input.segments.width;
 
-    const bindings: Record<string, Texture> = {
-      u_pos: input.posTex,
-      u_segInfo: input.segments.info,
-      u_segParam: input.segments.param,
-    };
-    if (this.variant.levelCount > 0) {
+    const bindings: Record<string, Texture> = { u_pos: input.posTex };
+    if (this.tiles) {
       const pyramid = input.pyramid;
-      if (!pyramid) throw new Error("RepulsionPass: this variant traverses tiles but no pyramid was given");
+      if (!pyramid) throw new Error("RepulsionPass: this pass traverses tiles but no pyramid was given");
       u["u_pad"] = pyramid.pad;
       u["u_levelOrigin"] = pyramid.levelOrigins;
       const t = pyramid.textures;
-      bindings["u_segBox"] = input.segments.box;
       bindings["u_L0"] = t.l0;
       bindings["u_Podd"] = t.odd;
       bindings["u_Peven"] = t.even;
-    }
-    if (!this.variant.singleSegment) {
-      if (!input.slotSeg) throw new Error("RepulsionPass: a many-segment variant needs the slot → segment texture");
-      bindings["u_slotSeg"] = input.slotSeg;
     }
     if (this.unit) {
       u["u_massive"] = input.mass ? 1 : 0;

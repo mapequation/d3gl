@@ -119,9 +119,9 @@ function buildPyramid(
       sampler: { minFilter: "nearest", magFilter: "nearest" },
     });
   }
-  const pyramid = new GridPyramid(device, atlas, single);
+  const pyramid = new GridPyramid(device, slotSeg ? { singleSegment: false, table, slotSeg } : { singleSegment: true, table }, atlas);
   beforeBuild?.(pyramid);
-  pyramid.build({ posTex, width, count, segments: table, slotSeg });
+  pyramid.build({ posTex, width, count });
   return {
     pyramid,
     table,
