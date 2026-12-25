@@ -12,7 +12,8 @@ export interface MapControllerOptions {
 
 /**
  * Headless owner of the GPU map: a luma device, one GroupRenderer per named
- * group, and an offscreen framebuffer used for pick / PNG / pixel readback.
+ * group, and an offscreen framebuffer used for pick / PNG / pixel readback,
+ * created on the first such call.
  *
  * render() targets the visible canvas (display). renderToFramebuffer() / readPixel
  * / pick / toPNG go through the offscreen framebuffer (the verified, testable
@@ -22,10 +23,10 @@ export interface MapControllerOptions {
 export class MapController {
   private renderers = new Map<string, GroupRenderer>();
   private transform: Float32Array;
+  private offscreen: Framebuffer | null = null;
 
   private constructor(
     private readonly device: Device,
-    private readonly offscreen: Framebuffer,
     private readonly width: number,
     private readonly height: number,
   ) {
@@ -38,12 +39,17 @@ export class MapController {
       type: "webgl",
       createCanvasContext: { canvas, useDevicePixels: false },
     });
-    const offscreen = device.createFramebuffer({
-      width: opts.width,
-      height: opts.height,
+    return new MapController(device, opts.width, opts.height);
+  }
+
+  /** The readback target (CSS px), created on first use and kept until {@link destroy}: display never needs it (#304). */
+  private ensureOffscreen(): Framebuffer {
+    this.offscreen ??= this.device.createFramebuffer({
+      width: this.width,
+      height: this.height,
       colorAttachments: ["rgba8unorm"],
     });
-    return new MapController(device, offscreen, opts.width, opts.height);
+    return this.offscreen;
   }
 
   setGroup(name: string, buffers: GroupBuffers): void {
@@ -70,7 +76,7 @@ export class MapController {
   }
 
   renderToFramebuffer(): void {
-    const pass = this.device.beginRenderPass({ framebuffer: this.offscreen, clearColor: [0, 0, 0, 1] });
+    const pass = this.device.beginRenderPass({ framebuffer: this.ensureOffscreen(), clearColor: [0, 0, 0, 1] });
     for (const r of this.renderers.values()) r.render(pass);
     pass.end();
     this.device.submit();
@@ -78,7 +84,7 @@ export class MapController {
 
   readPixel(x: number, y: number): number[] {
     this.renderToFramebuffer();
-    const p = this.device.readPixelsToArrayWebGL(this.offscreen, {
+    const p = this.device.readPixelsToArrayWebGL(this.ensureOffscreen(), {
       sourceX: Math.floor(x),
       sourceY: Math.floor(this.height - 1 - y),
       sourceWidth: 1,
@@ -90,18 +96,19 @@ export class MapController {
   pick(name: string, x: number, y: number): number {
     const renderer = this.renderers.get(name);
     if (!renderer) return -1;
-    return pickAt(this.device, renderer, this.offscreen, x, y, this.height);
+    return pickAt(this.device, renderer, this.ensureOffscreen(), x, y, this.height);
   }
 
   toPNG(): string {
     this.renderToFramebuffer();
-    return toPNG(this.device, this.offscreen, this.width, this.height);
+    return toPNG(this.device, this.ensureOffscreen(), this.width, this.height);
   }
 
   destroy(): void {
     for (const r of this.renderers.values()) r.destroy();
     this.renderers.clear();
-    this.offscreen.destroy();
+    this.offscreen?.destroy();
+    this.offscreen = null;
     this.device.destroy();
   }
 }
