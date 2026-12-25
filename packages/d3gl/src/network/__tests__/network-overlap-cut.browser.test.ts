@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { network, type Network, type NetworkLODOptions } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import type { ModuleNode } from "../modules.js";
-import { lodCrowdingPasses } from "../lod.js";
+import { lodCrowdingPasses, lodPositionPasses } from "../lod.js";
 
 /**
  * #426 through the engine: with LOD on, a graph whose glyphs do not overlap at the fit view draws every
@@ -200,9 +200,10 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
   }
 
   // The same drag on a streaming backend (#565): the layout reheats off the main thread, but a tree the main
-  // thread built — a module tree, or a structural one turned on after the layout settled — is refit here per
-  // streamed frame, so its crowding is held through the reheat — the release included, since the re-cool still
-  // streams — and recomputed on the frame that shows the nodes at rest.
+  // thread built — a module tree, or a structural one turned on after the layout settled — is drawn, so its
+  // crowding is held through the reheat — the release included, since the re-cool still streams — and recomputed
+  // on the frame that shows the nodes at rest. Its positions are refit per streamed frame, except a structural
+  // tree's under a worker layout: that O(tree) pass per frame is the worker's when LOD is on at the launch.
   for (const backend of ["worker", "gpu"] as const) for (const source of ["modules", "structure"] as const) {
     const lod: NetworkLODOptions = { source, maxAggregateRadius: 18 };
     const nodeRadius = source === "modules" ? 0.5 : RADIUS;
@@ -254,10 +255,14 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
         const { g, ev } = await settledDraggable(net, host);
         const opened = net.declutterStats?.glyphs ?? NaN;
         const crowd0 = lodCrowdingPasses;
+        const refit0 = lodPositionPasses;
         ev("pointerdown", 0);
         ev("pointermove", 6);
         await reheated(g);
         expect(lodCrowdingPasses - crowd0, "crowding passes while the reheat streams").toBe(0);
+        const refits = lodPositionPasses - refit0;
+        if (backend === "worker" && source === "structure") expect(refits, "full position passes while the reheat streams").toBe(0);
+        else expect(refits, "the tree follows the nodes while the reheat streams").toBeGreaterThan(2);
         expect(net.declutterStats?.glyphs ?? NaN, "the aggregates the view opened stay open").toBeGreaterThan(0.9 * opened);
         ev("pointerup", 6);
         expect(lodCrowdingPasses - crowd0, "no crowding pass at the release: the re-cool still streams").toBe(0);

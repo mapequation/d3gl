@@ -3539,6 +3539,21 @@ export class Network extends BaseEngine {
   }
 
   /**
+   * Whether this layout's worker is the one to provide a tree of `kind` ({@link lodTreeFromWorker}). Not a nested
+   * run's, live or settled, which streams positions only (#324, #389), nor a state network's, nor one streaming
+   * the other kind of tree (a source switch mid-run). A spatial tree the worker does not stream (the source
+   * switched to "spatial" after launch) follows the positions from the main thread for as long as the worker
+   * lives — a drag's reheat moves them after the run settled too (#343). A GPU layout still waiting for its
+   * device streams a tree from a worker either way: its fallback's, or its LOD worker's (#377).
+   */
+  private workerProvidesTree(kind: ReturnType<Network["lodKind"]>): boolean {
+    if (this.stateData || this.layoutHandle?.nested || !this.lodTreeFromWorker()) return false;
+    if (this.lodStreaming && this.lodWorkerSource !== kind) return false;
+    const workerLive = this.layoutHandle !== null && this.streamingTransport() === "worker";
+    return !(kind === "spatial" && workerLive && this.lodWorkerSource !== "spatial");
+  }
+
+  /**
    * Nested module layout (#324): off-thread + streamed per depth on the worker, on the GPU (all depths at
    * once, #355) on gpu/auto where the device can run it (#375), synchronous on force.
    * A warm start (#328) seeds from the current positions. With a `duration` (or on force) it lands in one
@@ -3963,9 +3978,11 @@ export class Network extends BaseEngine {
       if (this.activeView === "both" && this.stateData) this.syncBoth(); // the physical layout streamed a frame (#495)
       // The worker streams its own tree's geometry: main only re-cuts. A main-thread tree follows every node here:
       // through a drag's reheat as in a `force` drag (#565), else — the initial run, and the frame that shows the
-      // nodes at rest — with a full geometry pass. Either covers a drag move still pending.
+      // nodes at rest — with a full geometry pass. Either covers a drag move still pending. A structural tree
+      // turned on after a flat worker layout settled follows only the held nodes until that last frame: the worker
+      // would stream it had LOD been on at the launch, so the main thread takes on no O(tree) pass per frame.
       if (this.reheating()) {
-        this.moved = "all";
+        if (this.lodModules || !this.workerProvidesTree(this.lodKind())) this.moved = "all";
         this.applyMovedGeometry();
       } else {
         this.moved = null;
@@ -6053,18 +6070,10 @@ export class Network extends BaseEngine {
     }
     // A worker streams the tree on this backend; don't build one on the main thread (the whole point of
     // worker-LOD). A module hierarchy is the exception — the worker doesn't build it, so the main thread
-    // must (it takes the module branch below) — and so is a nested layout's run, live or settled, which
-    // streams positions only (#324, #389), and a run streaming the other kind of tree (a source switch mid-run). The settle
-    // handler / deferred fallback force a build when no worker streamed one. A spatial tree the worker does
-    // not stream (the source switched to "spatial" after launch) follows the positions from here for as
-    // long as the worker lives — a drag's reheat moves them after the run settled too (#343). A GPU layout
-    // still waiting for its device streams a tree from a worker either way — its fallback's, or its LOD
-    // worker's (#377): wait. Once no layout runs, a tree already built here (LOD turned on, or switched to
+    // must (it takes the module branch below). The settle handler / deferred fallback force a build when no
+    // worker streamed one. Once no layout runs, a tree already built here (LOD turned on, or switched to
     // structure, after the settle) is this thread's to refresh: no worker provides another (#389, #565).
-    const awaitsWorker = this.lodTreeFromWorker() && (this.layoutLive || !this.lodTree);
-    const workerLive = this.layoutHandle !== null && this.streamingTransport() === "worker";
-    const streamsOtherKind = (this.lodStreaming && this.lodWorkerSource !== kind) || (kind === "spatial" && workerLive && this.lodWorkerSource !== "spatial");
-    if (!moduleTree && !this.stateData && awaitsWorker && !forceMain &&!this.layoutHandle?.nested && !streamsOtherKind) return;
+    if (!moduleTree && !forceMain && (this.layoutLive || !this.lodTree) && this.workerProvidesTree(kind)) return;
     const graph = this.graph;
     if (moduleTree) {
       // Carries flow-weighted super-edges from the graph's directed edges (the sum of subsumed edge
