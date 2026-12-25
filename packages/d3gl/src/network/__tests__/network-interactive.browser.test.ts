@@ -3,7 +3,8 @@ import { network } from "../network.js";
 import { buildGraph } from "../graph.js";
 import { leavesUnder } from "../lod.js";
 import { buildStateGraph } from "../state-graph.js";
-import type { Network } from "../network.js";
+import type { HoverHit } from "../../map/base-engine.js";
+import type { Network, NetworkHit } from "../network.js";
 
 function host(): HTMLElement {
   const el = document.createElement("div");
@@ -326,22 +327,84 @@ describe("network interactive lane (#105 N7c-2)", () => {
     net.destroy();
   });
 
-  // Canvas/SVG register no instanced lane, so neither the click listeners nor the `selectable` option reach the node
-  // layer through one: `interactive()` must attach the listeners and hand the option to the Scene's node layer, or a
-  // click there selects nothing.
-  for (const backend of ["canvas", "svg"] as const) {
-    it(`${backend}: interactive({ selectable }) alone makes a click select a node (#509)`, async () => {
+  // Canvas/SVG register no instanced lane, so `interactive()` must attach the click listeners and hand its options to
+  // the Scene's node layer, or a click there selects nothing (#509); and a hit there must be the hit WebGL gives (#332).
+  // `selectable` alone, with no other listener: a hover option or an `on()` handler could attach what is missing.
+  type Seen = { id: string | number; aggregate?: boolean; count?: number; path?: readonly number[]; members?: (string | number)[] };
+  const isNetworkHit = (d: unknown): d is NetworkHit => typeof d === "object" && d !== null && "aggregate" in d;
+  const seen = (hit: HoverHit | null): Seen | null => {
+    if (!hit) return null;
+    const d = isNetworkHit(hit.datum) ? hit.datum : undefined;
+    return { id: hit.id, aggregate: d?.aggregate, count: d?.count, path: d?.path, members: hit.members?.() };
+  };
+  // Two modules of two overlapping nodes each: with LOD on, each is one collapsed glyph at its members' centre.
+  const modules = [{ id: 0, path: [1, 1] }, { id: 1, path: [1, 2] }, { id: 2, path: [2, 1] }, { id: 3, path: [2, 2] }];
+  const twoModules = async (backend: "webgl" | "canvas" | "svg", lod: boolean) => {
+    const h = host();
+    const net = network(h, { width: 200, height: 200, backend });
+    await net.whenReady();
+    const g = buildGraph({ nodeCount: 4, source: [0, 2, 1], target: [1, 3, 2], directed: true });
+    net.data(g, { modules }).style({ directed: true, nodeRadius: 8 }).lod(lod ? { expandPx: 20 } : false)
+      .layout({ backend: "positions", positions: new Float32Array([70, 90, 85, 90, 115, 110, 130, 110]) });
+    const r = h.getBoundingClientRect();
+    const send = (type: string, x: number, y: number): void => {
+      h.dispatchEvent(new PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, bubbles: true, button: 0, pointerId: 1 }));
+    };
+    return { h, net, send };
+  };
+  const cases = [
+    { lod: false, x: 68, y: 90, hit: { id: 0, aggregate: false, count: 1, path: [1, 1], members: [0] } },
+    { lod: true, x: 77.5, y: 90, hit: { id: 4, aggregate: true, count: 2, path: [1], members: [0, 1] } },
+  ];
+  for (const backend of ["webgl", "canvas", "svg"] as const) {
+    for (const { lod, x, y, hit } of cases) {
+      it(`${backend}, LOD ${lod ? "on" : "off"}: a click selects a node, a background click clears it (#332)`, async () => {
+        const { h, net, send } = await twoModules(backend, lod);
+        net.interactive({ selectable: true });
+        net.setTransform({ k: 1, x: 0, y: 0 });
+        send("pointerdown", x, y);
+        send("pointerup", x, y);
+        expect(net.selection().map(seen)).toEqual([hit]);
+        // Panned out of view the glyph leaves the LOD cut, but the selection still knows what it holds.
+        net.setTransform({ k: 1, x: 5000, y: 0 });
+        net.syncScreenGeometry();
+        expect(net.selection().map(seen), "selected, out of view").toEqual([hit]);
+        net.setTransform({ k: 1, x: 0, y: 0 });
+        net.syncScreenGeometry();
+        send("pointerdown", 10, 10);
+        send("pointerup", 10, 10);
+        expect(net.selection()).toEqual([]);
+        net.destroy();
+        h.remove();
+      });
+
+      it(`${backend}, LOD ${lod ? "on" : "off"}: pick, tooltip and hover draw get the same hit (#332)`, async () => {
+        const { h, net, send } = await twoModules(backend, lod);
+        const tips: (readonly number[] | undefined)[] = [];
+        const drawn: (readonly number[] | undefined)[] = [];
+        net.interactive({ tooltip: (d) => { tips.push(d.path); return "tip"; }, hover: (d) => { drawn.push(d.path); } });
+        net.setTransform({ k: 1, x: 0, y: 0 });
+        expect(seen(net.pick(x, y))).toEqual(hit);
+        send("pointermove", x, y);
+        expect(tips).toEqual([hit.path]);
+        expect(drawn).toEqual(backend === "webgl" ? [] : [hit.path]); // WebGL draws its hover as a ring
+        net.destroy();
+        h.remove();
+      });
+    }
+
+    it(`${backend}: a selected both-view container lists its state nodes (#332)`, async () => {
       const h = host();
       const net = network(h, { width: 200, height: 200, backend });
       await net.whenReady();
-      const g = buildGraph({ nodeCount: 3, source: [0, 1], target: [1, 2], directed: false });
-      net.data(g).style({ nodeRadius: 8 }).layout({ backend: "positions", positions: new Float32Array([40, 40, 100, 100, 160, 60]) });
+      const graph = buildStateGraph({ stateCount: 4, stateToPhysical: [0, 0, 1, 2], source: [0, 1, 2], target: [1, 2, 3], directed: false });
+      net.stateNetwork(graph, { view: "both" });
+      net.layout({ backend: "positions", positions: new Float32Array([40, 40, 100, 100, 160, 60]) });
       net.interactive({ selectable: true });
-      const r = h.getBoundingClientRect();
-      const at = { clientX: r.left + 100, clientY: r.top + 100, bubbles: true, button: 0, pointerId: 1 };
-      h.dispatchEvent(new PointerEvent("pointerdown", at));
-      h.dispatchEvent(new PointerEvent("pointerup", at));
-      expect(net.selection().map((s) => s.id)).toEqual([1]);
+      net.select("nodes", [4]); // physical node 0's container: `stateCount + 0`
+      const [hit] = net.selection();
+      expect(hit?.datum).toEqual({ aggregate: true, count: 2, level: "physical", physical: 0 });
+      expect(hit?.members?.()).toEqual([0, 1]);
       net.destroy();
       h.remove();
     });

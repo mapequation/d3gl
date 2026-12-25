@@ -217,8 +217,10 @@ export interface DataLabelOptions<D = unknown> {
  * detype. {@link BaseEngine} stores specs datum-erased (`LayerSpec<unknown>` — the engine
  * never inspects a datum, it only pairs `data[i]` back with the layer's own accessors);
  * the typed→erased hand-off happens at the {@link BaseEngine.registerLayer} overload.
+ * `H` is the datum a hit on the layer carries, which `hover` and `tooltip` get: `D` itself, unless the
+ * engine makes it from the id ({@link BaseEngine.sceneDatum}).
  */
-export interface LayerSpec<D = unknown> {
+export interface LayerSpec<D = unknown, H = D> {
   name: string;
   data: D[];
   ids: (string | number)[];
@@ -246,9 +248,9 @@ export interface LayerSpec<D = unknown> {
   /** Styles applied by {@link BaseEngine.select} to the selected set / its complement. */
   selection?: SelectionOptions;
   /** Hover-highlight for this layer: `true`/style/fn, or a `{ hovered?, others? }` object (#162). */
-  hover?: HoverOption<D> | HoverOptions<D>;
+  hover?: HoverOption<H> | HoverOptions<H>;
   /** Tooltip content for the hovered drawable (string / element / null = hide). */
-  tooltip?: (d: D, id: string | number) => string | HTMLElement | null;
+  tooltip?: (d: H, id: string | number) => string | HTMLElement | null;
   /** Opt this layer into click-driven selection (see {@link InteractiveLayerOptions.selectable}). */
   selectable?: boolean | { multi?: boolean };
   build: (g: GroupBuilder) => void;   // rebuilds the Scene group (geo or draw)
@@ -910,6 +912,15 @@ export abstract class BaseEngine {
     }
   }
 
+  /** The datum of a Scene hit: the layer's own `data` entry for `id`, or null for an unknown id. The one
+   *  source for a Scene pick, a Scene selection, a tooltip and a custom hover/highlight draw: a subclass
+   *  whose layer stores bare ids (the network's nodes, #332) overrides it to make the datum from the id.
+   *  Runs per hit, so on every hover move over a glyph: keep it O(1). */
+  protected sceneDatum(spec: LayerSpec, id: string | number): unknown {
+    const i = this.layerIds.get(spec.name)?.get(id);
+    return i === undefined ? null : spec.data[i];
+  }
+
   /** The source ids a Scene-layer glyph represents (#105 N7c-2): for a decluttered layer, itself plus
    *  the glyphs absorbed under it (from the declutter `winners`); otherwise `[id]`. Lazy — only on a
    *  `members()` call. Maps id → declutter group → absorbed groups → the drawable ids in those groups.
@@ -945,7 +956,7 @@ export abstract class BaseEngine {
    *  The generic overload is the typed→erased seam: engines construct a `LayerSpec<D>` with
    *  their concrete datum; storage is datum-erased (`LayerSpec<unknown>`) because the engine
    *  only ever pairs `spec.data[i]` with the same spec's accessors — it never inspects a datum. */
-  protected registerLayer<D>(spec: LayerSpec<D>): void;
+  protected registerLayer<D, H = D>(spec: LayerSpec<D, H>): void;
   protected registerLayer(spec: LayerSpec): void {
     if (spec.name.endsWith(HIGHLIGHT_SUFFIX)) throw new Error(`layer name suffix "${HIGHLIGHT_SUFFIX}" is reserved`);
     this.scene.group(spec.name, spec.build, this.groupOptions(spec));
@@ -1376,15 +1387,13 @@ export abstract class BaseEngine {
   private buildHighlight(spec: LayerSpec, ids: readonly (string | number)[], styleOrDraw?: HighlightStyle | HighlightDraw): void {
     const hlName = spec.name + HIGHLIGHT_SUFFIX;
     const colors: PendingColor[] = [];
-    const index = this.layerIds.get(spec.name);
     this.scene.group(hlName, (g) => {
       for (const id of ids) {
         const d = this.scene.drawableOf(spec.name, id);
         if (!d) continue; // unknown or culled id: nothing to highlight
         const b = new HighlightBuilder(g, d, colors);
         const draw = resolveHighlight(styleOrDraw ?? hoverParts(spec.hover).hovered);
-        const i = index?.get(id) ?? -1;
-        draw(i >= 0 ? spec.data[i] : null, b);
+        draw(this.sceneDatum(spec, id), b);
       }
     }, this.groupOptions(spec)); // the overlay inherits the source's sizeMode, so its bake rule too
     // Colors must wait for the group build to commit (Scene.setFill resolves the group).
@@ -2237,8 +2246,7 @@ export abstract class BaseEngine {
         const clip = this.hitIndexes.get(spec.clipTo);
         if (clip && clip.pick(x, y, t) == null) continue;
       }
-      const di = this.layerIds.get(spec.name)?.get(id) ?? -1;
-      return { layer: spec.name, id, datum: di >= 0 ? spec.data[di] : null, members: () => this.sceneMembers(spec.name, id) };
+      return { layer: spec.name, id, datum: this.sceneDatum(spec, id), members: () => this.sceneMembers(spec.name, id) };
     }
     return null;
   }
@@ -2688,11 +2696,7 @@ export abstract class BaseEngine {
         for (const id of ids) out.push({ layer, id, datum: ix.datumOf(id), members: () => ix.members(id) });
       } else {
         const spec = this.specs.find((s) => s.name === layer);
-        const index = this.layerIds.get(layer);
-        for (const id of ids) {
-          const di = index?.get(id) ?? -1;
-          out.push({ layer, id, datum: di >= 0 && spec ? spec.data[di] : null, members: () => this.sceneMembers(layer, id) });
-        }
+        for (const id of ids) out.push({ layer, id, datum: spec ? this.sceneDatum(spec, id) : null, members: () => this.sceneMembers(layer, id) });
       }
     }
     return out;

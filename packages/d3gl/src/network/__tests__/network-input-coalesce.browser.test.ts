@@ -245,10 +245,6 @@ describe("network pan/zoom and node-drag draw once per animation frame (#367)", 
     it(`${backend}: a node drag writes the held position per move and redraws once per frame`, async () => {
       const { host, net, positions } = await engine(backend);
       net.interactive({ draggable: true, selectable: true });
-      // On Canvas/SVG `interactive()` alone wires no pointer listeners (they ride the WebGL lane's registration;
-      // the vector node layer carries no `selectable`/`draggable`), a gap outside this test: a click listener
-      // wires them, so the drag reaches the engine the same way.
-      if (backend !== "webgl") net.on("click", () => {});
       holdFrames();
       pointer(host, "pointerdown", 120, 100); // node 4, the grid's centre
       pointer(host, "pointermove", 120, 110); // past the click slop: the grab selects the node (a click-rate restyle)

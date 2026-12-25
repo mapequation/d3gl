@@ -34,7 +34,7 @@ import type { InstancedCirclesData, InstancedHalfArrowsData, InstancedLayer, Ins
 import { InstancedLane, type SelectionStrategy } from "../core/instanced-lane.js";
 import { StableColumns } from "../core/stable-columns.js";
 import { resolveRingColors, ringCircles } from "../map/highlight-ring.js";
-import { hoverParts, type HoverOption } from "../map/highlight.js";
+import { hoverParts } from "../map/highlight.js";
 
 /**
  * The collapsed-module outline ring's resolved line (#329): an explicit `aggregateOutline`, else
@@ -2639,7 +2639,7 @@ export class Network extends BaseEngine {
     // A click selects and a node-drag starts on pointerdown/up. On WebGL the lane attaches the listeners; Canvas/SVG
     // register no lane, so attach them here by the lane's rule (idempotent), or neither works there (#509).
     if (this.interactiveOpts?.selectable || this.interactiveOpts?.draggable) this.attachSelectPointer();
-    // Canvas/SVG: re-register the Scene, whose node layer carries the selection options (`sceneNodeSelection`).
+    // Canvas/SVG: re-register the Scene, whose node layer carries these options.
     if (this.sceneActive) this.rebuild();
     else this.render();
     return this;
@@ -5023,15 +5023,28 @@ export class Network extends BaseEngine {
   }
 
   /**
-   * The members of a Scene node-layer glyph (#481). Under LOD the Canvas/SVG node layer's ids are tree ids,
-   * so a glyph's members are the leaves under it ({@link leavesUnder}), as the WebGL lane's and a ring hit's
-   * are: a drag of a collapsed module then holds its leaves, and `selection()` lists them. Lazy, as the base:
-   * O(leaves under the glyph) per `members()` call, nothing per frame.
+   * The {@link NetworkHit} of a Scene node-layer glyph (#332). The Canvas/SVG node layer stores bare ids — tree
+   * ids under LOD, else node ids — so the datum is made here, from what the WebGL lane makes it: a hit is the
+   * same on every backend, and so is what a tooltip and a custom hover draw get. O(1) per hit, nothing per node.
+   */
+  protected override sceneDatum(spec: LayerSpec, id: string | number): unknown {
+    if (spec.name !== this.NODE_LAYER || typeof id !== "number") return super.sceneDatum(spec, id);
+    const tree = this.lodReady() ? this.lodTree : null;
+    if (!tree) return this.leafDatumOf()(id);
+    return id < tree.size ? this.lodDatum(tree, id) : null;
+  }
+
+  /**
+   * The members of a Scene node-layer glyph, as the WebGL lane's (#481): under LOD the leaves under it
+   * ({@link leavesUnder}), so a drag of a collapsed module holds its leaves and `selection()` lists them; else
+   * the node itself, or a `both`-view container's state nodes. Lazy, as the base: O(members) per call, nothing
+   * per frame.
    */
   protected override sceneMembers(layer: string, id: string | number): (string | number)[] {
-    const tree = this.lodTree;
-    if (layer !== this.NODE_LAYER || !tree || !this.lodOptions || typeof id !== "number" || id >= tree.size) return super.sceneMembers(layer, id);
-    return leavesUnder(tree, id);
+    if (layer !== this.NODE_LAYER || typeof id !== "number") return super.sceneMembers(layer, id);
+    const tree = this.lodReady() ? this.lodTree : null;
+    if (!tree) return this.leafMembersOf()(id);
+    return id < tree.size ? leavesUnder(tree, id) : [id];
   }
 
   /**
@@ -6368,7 +6381,7 @@ export class Network extends BaseEngine {
       data: nodeIds,
       ids: nodeIds,
       sizeMode: style.sizeMode,
-      ...this.sceneNodeInteraction(this.leafDatumOf()),
+      ...this.interactionFields(this.interactiveOpts ?? {}), // no lane carries them here (#509, #519)
       fill: (i) => fillOf(i as number),
       stroke: (i) => borderColorAt(i as number),
       build: (g) => {
@@ -6565,29 +6578,13 @@ export class Network extends BaseEngine {
       data: circleIds,
       ids: circleIds,
       sizeMode: style.sizeMode,
-      ...this.sceneNodeInteraction((g) => this.lodDatum(tree, g)),
+      ...this.interactionFields(this.interactiveOpts ?? {}), // no lane carries them here (#509, #519)
       fill: (_d, i) => (circles ? rgbaCss(circles.colors, i) : ""),
       stroke: (_d, i) => (circles?.borderColors ? rgbaCss(circles.borderColors, i) : ""),
       build: (g) => {
         if (circles) traceFrontierGlyphs(g, circles, frontier);
       },
     });
-  }
-
-  /** The `interactive()` options for the Canvas/SVG Scene's node layer, where no lane carries them: a click selects
-   *  there, a selection dims the others as on WebGL (#509), and a hover draws the hovered node's highlight and shows
-   *  the tooltip (#519). The layer's datum is the glyph id, so the tooltip and a custom hover draw get the lane's
-   *  {@link NetworkHit} through `datumOf`: O(1), once per hover change. */
-  private sceneNodeInteraction(datumOf: (id: number) => NetworkHit): Partial<Pick<LayerSpec, "selectable" | "selection" | "hover" | "tooltip">> {
-    const opts = this.interactiveOpts;
-    if (!opts) return {};
-    const tip = opts.tooltip;
-    return {
-      selectable: opts.selectable,
-      selection: opts.selection,
-      hover: sceneHover(opts.hover, datumOf),
-      tooltip: tip && ((_d, id) => (typeof id === "number" ? tip(datumOf(id), id) : null)),
-    };
   }
 
   /** Resolved style, memoised until style()/data() invalidates it (radii resolution is O(n)). */
@@ -6839,10 +6836,3 @@ export function network(host: HTMLElement, opts: NetworkOptions = {}): Network {
   return new Network(host, opts);
 }
 
-/** `interactive({ hover })` for a Scene node layer (#519), whose datum is the glyph id: a custom hover draw gets the
- *  node's {@link NetworkHit} through `datumOf`, as on the WebGL lane; `true`, a style and `others` pass through. */
-function sceneHover(hover: InteractiveLayerOptions<NetworkHit>["hover"], datumOf: (id: number) => NetworkHit): LayerSpec["hover"] {
-  const { hovered: own, others } = hoverParts(hover);
-  const hovered: HoverOption | undefined = typeof own === "function" ? (d, b) => { if (typeof d === "number") own(datumOf(d), b); } : own;
-  return others ? { hovered: hovered === true ? undefined : hovered, others } : hovered;
-}
