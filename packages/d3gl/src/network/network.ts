@@ -6059,10 +6059,12 @@ export class Network extends BaseEngine {
     // not stream (the source switched to "spatial" after launch) follows the positions from here for as
     // long as the worker lives — a drag's reheat moves them after the run settled too (#343). A GPU layout
     // still waiting for its device streams a tree from a worker either way — its fallback's, or its LOD
-    // worker's (#377): wait.
+    // worker's (#377): wait. Once no layout runs, a tree already built here (LOD turned on, or switched to
+    // structure, after the settle) is this thread's to refresh: no worker provides another (#389, #565).
+    const awaitsWorker = this.lodTreeFromWorker() && (this.layoutLive || !this.lodTree);
     const workerLive = this.layoutHandle !== null && this.streamingTransport() === "worker";
     const streamsOtherKind = (this.lodStreaming && this.lodWorkerSource !== kind) || (kind === "spatial" && workerLive && this.lodWorkerSource !== "spatial");
-    if (!moduleTree && !this.stateData && this.lodTreeFromWorker() && !forceMain && !this.layoutHandle?.nested && !streamsOtherKind) return;
+    if (!moduleTree && !this.stateData && awaitsWorker && !forceMain &&!this.layoutHandle?.nested && !streamsOtherKind) return;
     const graph = this.graph;
     if (moduleTree) {
       // Carries flow-weighted super-edges from the graph's directed edges (the sum of subsumed edge
