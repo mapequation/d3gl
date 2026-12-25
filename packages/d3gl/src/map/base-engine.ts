@@ -950,9 +950,12 @@ export abstract class BaseEngine {
   /** Replace several layers with ONE push (#360), as a push uploads EVERY layer: `build` calls
    *  {@link installLayer} for each. The backend first lets go of the layers it holds, which the push replaces
    *  anyway: otherwise the old geometry of all of them stays alive beside the new until the push, instead of
-   *  one layer's at a time (#290). The push runs even if `build` throws, so the backend is never left empty.
-   *  Nothing is painted, so the last frame stays on screen until the caller paints ({@link paintLayers}, or
-   *  {@link render}). Returns false when the push is withheld and there is nothing to paint. */
+   *  one layer's at a time (#290). The push runs even if `build` throws, so a throw does not leave the backend
+   *  empty. Nothing is painted, so the last frame stays on screen until the caller paints ({@link paintLayers},
+   *  or {@link render}). Returns false when the push is withheld and there is nothing to paint: the "auto"
+   *  placeholder then holds no layers, as {@link skipPlaceholderPaint} means it to at that size, so its last
+   *  frame stays on screen but anything that repaints it, and an export, is blank until the next backend
+   *  installs. */
   protected replaceLayers(build: () => void): boolean {
     this.handle?.backend.setLayers([]);
     let pushed = false;
