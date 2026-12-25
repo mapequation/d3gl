@@ -5,12 +5,12 @@ import { makeControls } from "./controls.js";
 import { SAMPLE_PAJEK } from "./data.js";
 
 // Remember the last document module-side so the harness's resize-driven setup() re-run reloads it.
-let loaded = { text: SAMPLE_PAJEK, name: "sample.net" };
+let loaded = SAMPLE_PAJEK;
 
 /**
- * Load a network from a file and render it with the `network()` engine. `parseNetwork` dispatches
- * on the filename — `.net` → Pajek (vertex labels, `*Arcs`/`*Edges`), anything else → the plain
- * edge-list parser (`source target [weight]`, `#` comments). The off-thread worker lays it out with
+ * Load a network from a file and render it with the `network()` engine. `parseNetwork` picks
+ * the format from the text: section headings → Pajek (vertex labels, `*Arcs`/`*Edges`/`*Links`),
+ * anything else → the plain edge-list parser (`source target [weight]`, `#` comments). The off-thread worker lays it out with
  * `layout({ fit: true })`, so it opens **framed** and converges live; nodes are **sized by degree** (a
  * d3 `scaleSqrt`) so hubs stand out. Vertex names are drawn with engine-managed **frontier labels**
  * (`net.labels({ labelOf, maxWidth })`) — they track pan/zoom (and the fit reframe) with no overlay
@@ -22,10 +22,10 @@ export const setup: ImperativeSetup = (host, { width, height, backend }) => {
   net.enableZoom([0.1, 8]); // scroll to zoom, drag to pan; engine labels follow the transform
 
   let disposed = false;
-  const load = (text: string, filename: string): void => {
+  const load = (text: string): void => {
     if (disposed) return;
-    const { nodeCount, source, target, weight, labels: names, directed } = parseNetwork(text, filename);
-    loaded = { text, name: filename }; // only once it parses, so a re-run of setup() never re-throws
+    const { nodeCount, source, target, weight, labels: names, directed } = parseNetwork(text);
+    loaded = text; // only once it parses, so a re-run of setup() never re-throws
     const graph = buildGraph({ nodeCount, source, target, weight, directed });
     // Size nodes by degree so hubs stand out: a d3 `scaleSqrt` (area-proportional) over the degree
     // range, handed straight to `nodeRadius` via { by: "degree", scale }. Resolved once, no draw cost.
@@ -49,7 +49,7 @@ export const setup: ImperativeSetup = (host, { width, height, backend }) => {
   };
 
   host.appendChild(makeControls(load));
-  load(loaded.text, loaded.name);
+  load(loaded);
 
   return {
     engine: net,

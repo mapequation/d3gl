@@ -1,8 +1,8 @@
 /**
  * Built-in sample networks for the load-from-file example — one in each format the example
  * accepts, so it has something to show before you pick a file. `parseNetwork` (from
- * `@mapequation/d3gl/network`) dispatches on the filename: `.net` → Pajek, anything else → the
- * plain edge-list parser.
+ * `@mapequation/d3gl/network`) picks the format from the text: section headings such as `*Vertices`
+ * → Pajek, anything else → the plain edge-list parser.
  */
 
 /** Pajek `.net`: two friend groups bridged by a few links, with quoted vertex labels (two long ones, to show `labels({ maxWidth })` trimming). */

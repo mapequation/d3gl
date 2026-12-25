@@ -2,10 +2,10 @@
  * Pajek `.net` ingestion (sub-issue #102 / epic #98).
  *
  * Supports the common sections: `*Vertices` (with optional quoted labels and layout coordinates),
- * `*Arcs` / `*Arcslist` (directed) and `*Edges` / `*Edgeslist` (undirected). Vertex ids are read as
- * Infomap reads them (any non-negative integer, 0 and gaps included) and map to dense `0..n-1`
+ * `*Arcs` / `*Arcslist` (directed) and `*Edges` / `*Edgeslist` / `*Links` (undirected). Vertex ids are
+ * read as Infomap reads them (any non-negative integer, 0 and gaps included) and map to dense `0..n-1`
  * indices in ascending id order, so the result drops straight into {@link ./graph.js}'s `buildGraph`.
- * Unknown sections (e.g. `*Matrix`) are skipped.
+ * Unknown sections (e.g. `*Matrix`) are skipped, and so are `*States` and the state links after it.
  */
 import { MAX_ID, MAX_ID_TABLE, parseEdgeList, type ParsedEdges } from "./parse.js";
 
@@ -20,16 +20,45 @@ export interface ParsedPajek extends ParsedEdges {
 export type NetworkFormat = "pajek" | "edgelist";
 
 /**
- * Pick a parser: Pajek for a `.net` filename or text with a `*Vertices`/`*Arcs`/`*Edges` section
- * header; otherwise the plain edge list. A filename extension wins over content sniffing.
+ * How a section's lines are read: `pairs` and `links` hold a link each, `lists` a node and its
+ * neighbours; `states` and `ignore` are skipped.
  */
-export function detectFormat(text: string, filename?: string): NetworkFormat {
-  if (filename && /\.net$/i.test(filename)) return "pajek";
-  if (filename && /\.(edges?|tsv|csv|txt)$/i.test(filename)) return "edgelist";
-  return /^\s*\*(vertices|arcs|edges)\b/im.test(text) ? "pajek" : "edgelist";
+type Section = "vertices" | "pairs" | "links" | "lists" | "states" | "ignore";
+
+interface Heading {
+  section: Section;
+  directed?: boolean;
 }
 
-type Section = "vertices" | "arcs" | "edges" | "arcslist" | "edgeslist" | "ignore";
+/** The section headings that make a text Pajek, by lower-case name. */
+const HEADINGS: ReadonlyMap<string, Heading> = new Map<string, Heading>([
+  ["vertices", { section: "vertices" }],
+  ["arcs", { section: "pairs", directed: true }],
+  ["edges", { section: "pairs" }],
+  // Infomap takes the direction of `*Links` from its `--directed` flag, which is off by default.
+  ["links", { section: "links" }],
+  ["arcslist", { section: "lists", directed: true }],
+  ["edgeslist", { section: "lists" }],
+  ["states", { section: "states" }],
+]);
+
+/** A line that starts with `*` and a whole word, the heading's name. */
+const HEADING_LINE = /^[^\S\n]*\*([a-z]+)\b/gim;
+
+/** The text's heading lines in order, as their {@link HEADINGS} entry; undefined for an unknown one. */
+function* headingsOf(text: string): Generator<Heading | undefined> {
+  for (const [, name = ""] of text.matchAll(HEADING_LINE)) yield HEADINGS.get(name.toLowerCase());
+}
+
+/**
+ * Pick a parser from the text, as Infomap does: Pajek when a line is a section heading (`*Vertices`,
+ * `*Arcs`, `*Edges`, `*Links`, `*Arcslist`, `*Edgeslist` or `*States`, in any case), otherwise the plain
+ * edge list. The filename decides nothing: `.net` files come in both formats.
+ */
+export function detectFormat(text: string, _filename?: string): NetworkFormat {
+  for (const heading of headingsOf(text)) if (heading) return "pajek";
+  return "edgelist";
+}
 
 /** A token as a vertex id, as Infomap reads one: digits after an optional `+`, at most {@link MAX_ID}; else -1. */
 function vertexId(token: string | undefined): number {
@@ -128,6 +157,7 @@ export function parsePajek(text: string): ParsedPajek {
   const target: number[] = [];
   const weight: number[] = [];
   let directed = false;
+  let hasStates = false;
   let section: Section = "ignore";
 
   for (let n = 0; n < lines.length; n++) {
@@ -135,23 +165,12 @@ export function parsePajek(text: string): ParsedPajek {
     if (line === "" || line.startsWith("%") || line.startsWith("#")) continue;
 
     if (line.startsWith("*")) {
-      const lower = line.toLowerCase();
-      // Order matters: `*arcslist` / `*edgeslist` must be tested before `*arcs` / `*edges`.
-      if (lower.startsWith("*vertices")) {
-        section = "vertices";
-      } else if (lower.startsWith("*arcslist")) {
-        section = "arcslist";
-        directed = true;
-      } else if (lower.startsWith("*edgeslist")) {
-        section = "edgeslist";
-      } else if (lower.startsWith("*arcs")) {
-        section = "arcs";
-        directed = true;
-      } else if (lower.startsWith("*edges")) {
-        section = "edges";
-      } else {
-        section = "ignore";
-      }
+      const [heading] = headingsOf(line);
+      section = heading?.section ?? "ignore";
+      if (heading?.directed) directed = true;
+      if (section === "states") hasStates = true;
+      // After `*States`, `*Links` join state ids, not vertices (state networks: #198).
+      if (section === "links" && hasStates) section = "ignore";
       continue;
     }
 
@@ -188,7 +207,7 @@ export function parsePajek(text: string): ParsedPajek {
       continue;
     }
 
-    if (section === "arcs" || section === "edges") {
+    if (section === "pairs" || section === "links") {
       const cols = line.split(/\s+/);
       const a = vertexId(cols[0]);
       const b = vertexId(cols[1]);
@@ -199,7 +218,7 @@ export function parsePajek(text: string): ParsedPajek {
       continue;
     }
 
-    if (section === "arcslist" || section === "edgeslist") {
+    if (section === "lists") {
       const cols = line.split(/\s+/);
       if (cols.length < 2) continue;
       const a = vertexId(cols[0]);
@@ -260,8 +279,8 @@ export function parsePajek(text: string): ParsedPajek {
 }
 
 /**
- * Parse a network from text, choosing the format via {@link detectFormat}: Pajek `.net` or a plain
- * edge list (`source target [weight]`, `#` comments). Edge lists are reported as undirected.
+ * Parse a network from text, choosing the format from its content via {@link detectFormat}: Pajek or a
+ * plain edge list (`source target [weight]`, `#` comments). Edge lists are reported as undirected.
  */
 export function parseNetwork(text: string, filename?: string): ParsedPajek {
   if (detectFormat(text, filename) === "pajek") return parsePajek(text);

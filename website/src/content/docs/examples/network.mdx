@@ -1084,10 +1084,11 @@ gives the positions of the view on screen (in the both view the drawn state node
 
 ## Loading a network from a file
 
-The same engine renders a network parsed from a file. `parseNetwork(text, filename)` dispatches on
-the name: a **`.net`** file is read as **Pajek** (vertex labels and coordinates, `*Arcs`/`*Edges`),
-and anything else as a plain **edge list** (`source target [weight]`, one edge per line, `#`
-comments); a file the parser refuses shows why, naming the line. Pick your own file or load a
+The same engine renders a network parsed from a file. `parseNetwork(text)` picks the format
+from the content, as Infomap does, whatever the file is called: text with a section heading such as
+`*Vertices`, `*Arcs`, `*Edges` or `*Links` is read as **Pajek** (vertex labels and coordinates; only
+`*Arcs` and `*Arcslist` make the network directed), and anything else as a plain **edge list**
+(`source target [weight]`, one edge per line, `#` comments); a file the parser refuses shows why, naming the line. Pick your own file or load a
 built-in sample of each format. Nodes are **sized by degree** (`scaleSqrt`) so hubs stand out, and
 vertex **labels** are engine-managed
 [frontier labels](#frontier-labels) — one `net.labels({ labelOf, offset, maxWidth })` call, and they're culled

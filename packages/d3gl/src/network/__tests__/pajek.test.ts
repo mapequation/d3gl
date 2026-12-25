@@ -151,11 +151,59 @@ describe("parsePajek", () => {
 });
 
 describe("detectFormat / parseNetwork", () => {
-  it("detects Pajek by .net filename or a *section header, else edge list", () => {
-    expect(detectFormat("a b\nb c", "graph.net")).toBe("pajek"); // extension wins over content
-    expect(detectFormat("*Vertices 2\n1 a\n2 b\n*Edges\n1 2")).toBe("pajek"); // content sniff
-    expect(detectFormat("a b 2\nb c 1")).toBe("edgelist");
-    expect(detectFormat("a b", "graph.txt")).toBe("edgelist");
+  it("detects Pajek by a section heading in the text, whatever the filename, else edge list (#407)", () => {
+    for (const heading of ["*Vertices 2", "*Arcs", "*Edges", "*Links", "*Arcslist", "*Edgeslist", "  *LINKS 1"]) {
+      const text = `# comment\n\n${heading}\n1 2`;
+      expect(detectFormat(text), heading).toBe("pajek");
+      expect(detectFormat(text, "graph.txt"), heading).toBe("pajek");
+      expect(detectFormat(text, "graph.net"), heading).toBe("pajek");
+    }
+    // No heading: plain links, a commented-out heading, and labels that only resemble one.
+    for (const text of ["a b 2\nb c 1", "# *Edges\n1 2", "a *Edges\nb c", "*linkshub a\n*edges_x b"]) {
+      expect(detectFormat(text), text).toBe("edgelist");
+      expect(detectFormat(text, "graph.txt"), text).toBe("edgelist");
+      expect(detectFormat(text, "graph.net"), text).toBe("edgelist");
+    }
+  });
+
+  // The three files of #407, with the node ids and link counts Infomap 2.9.2 reads from them.
+  it("reads a .net file without headings as a link list", () => {
+    const p = parseNetwork("1 2\n2 3\n", "ll.net");
+
+    expect(p.nodeCount).toBe(3);
+    expect(Array.from(p.ids ?? [])).toEqual([1, 2, 3]);
+    expect(Array.from(p.source)).toEqual([0, 1]);
+    expect(Array.from(p.target)).toEqual([1, 2]);
+    expect(p.directed).toBe(false);
+  });
+
+  it("reads a .txt file with headings as Pajek", () => {
+    const p = parseNetwork('*Vertices 3\n1 "0"\n2 "1"\n3 "2"\n*Edges\n1 2\n2 3\n', "pj.txt");
+
+    expect(p.nodeCount).toBe(3);
+    expect(Array.from(p.ids ?? [])).toEqual([1, 2, 3]);
+    expect(p.labels).toEqual(["0", "1", "2"]);
+    expect(p.source.length).toBe(2);
+  });
+
+  it("reads *Links as undirected links, with weights", () => {
+    const p = parseNetwork('*Vertices 3\n1 "a"\n2 "b"\n3 "c"\n*Links\n1 2\n2 3 2.5\n', "links.net");
+
+    expect(p.nodeCount).toBe(3);
+    expect(Array.from(p.source)).toEqual([0, 1]);
+    expect(Array.from(p.target)).toEqual([1, 2]);
+    expect(Array.from(p.weight)).toEqual([1, 2.5]);
+    expect(p.directed).toBe(false); // as Infomap without --directed
+  });
+
+  it("does not read the *Links of a *States file, which join state ids, not vertices (#198)", () => {
+    const p = parseNetwork('*Vertices 2\n1 "a"\n2 "b"\n*States\n11 1\n12 2\n13 2\n*Links\n11 12\n12 13\n', "s.net");
+
+    expect(Array.from(p.ids ?? [])).toEqual([1, 2]);
+    expect(p.labels).toEqual(["a", "b"]);
+    expect(p.source.length).toBe(0);
+    // Without *Vertices the file is still Pajek, with nothing in it that is read.
+    expect(parseNetwork("*States\n11 1\n*Contexts\n1 2 3\n", "s.net").nodeCount).toBe(0);
   });
 
   it("parses an edge list (the non-Pajek path) as undirected dense indices", () => {
