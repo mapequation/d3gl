@@ -43,11 +43,11 @@ const ALL_REPS = 3;
 
 /** Per-frame upload a selection may add per drawn glyph: 2× the ring overlay's 24-byte instance. Deterministic. */
 const RING_BYTES_PER_GLYPH = 48;
-// Measured on an M1 Max (local headless Chromium, best of 3): the modules leg ≈7 ms under a load average of
-// 20-30, its frontier screen-bounded; the all-leaves leg 95 ms at 1M drawn, 78 ms with nothing selected
-// (477 ms while each emit kept the ancestor walks' answers in a Map, #540). The ceilings are generous, with the
-// all-leaves one linear in N: they catch an order-of-magnitude regression; the signatures are the counts
-// (flags never started over by a frame, no Map write).
+// Measured on an M1 Max's GPU at N = 1M (local headless Chromium, best of 3): the modules leg 0.2-0.4 ms, its
+// frontier screen-bounded (at most 184 glyphs); the all-leaves leg 95 ms at 1M drawn, 78 ms with nothing selected
+// (477 ms while each emit kept the ancestor walks' answers in a Map, #540). The ceilings are generous: the
+// all-leaves one, linear in N, catches an order-of-magnitude regression, the modules one only a frame whose
+// work has come to grow with N. The signatures are the counts (flags never started over by a frame, no Map write).
 const FRAME_MS_MODULES = perfBudget(40);
 const FRAME_MS_ALL = perfBudget(200 + (600 * N) / 1_000_000);
 /** A selected all-leaves frame against an unselected one: measured 1.2×, and 6× before #540. Hardware GPU only. */
