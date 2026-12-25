@@ -85,4 +85,18 @@ describe("linkStroke is captured once per style() on every draw path (#366)", ()
       expect(svg).toEqual(webgl);
     });
   }
+
+  for (const backend of ["webgl", "canvas", "svg"] as const) {
+    it(`${backend}: a function hides a link with "transparent"; a string that is no colour draws black`, async () => {
+      const strokes = new Map([[2, "transparent"], [3, ""], [5, "none"], [7, "bogus"]]);
+      const net = network(host(), { width: 200, height: 200, backend });
+      await net.whenReady();
+      net.data(graph(false)).style({ linkStroke: (w) => strokes.get(w) ?? "red" }).layout({ backend: "positions", positions: POS });
+      // An invisible link is exported without a paint, which parses to a NaN alpha.
+      const drawn = linkColors(net.toSVG()).filter(([, , , alpha = 0]) => alpha > 0);
+      // Two links of weight 3, two of weight 5 and the loop (7); the two of weight 2 show nothing.
+      expect(drawn).toEqual(Array.from({ length: 5 }, () => [0, 0, 0, 255]));
+      net.destroy();
+    });
+  }
 });

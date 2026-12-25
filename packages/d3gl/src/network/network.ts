@@ -289,6 +289,9 @@ export interface NetworkStyle {
    * colour encodes the edge weight/flow (a bare d3 colour scale fits). The arrowhead always takes the
    * link's colour — there is no separate arrow fill.
    *
+   * A scale must return a CSS colour d3-color can parse: any other string (`""`, `"none"`) draws black.
+   * Return `"transparent"` to hide a link.
+   *
    * The colour is captured once per `style()` (or `data()`) call and remembered **per weight**, so a
    * scale must be a pure function of the weight. A scale changed in place (a new domain or range, an
    * accessor reading mutable state such as a theme) takes effect on the next `style()` call — pass it
