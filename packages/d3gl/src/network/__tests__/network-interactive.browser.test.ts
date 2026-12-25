@@ -393,6 +393,73 @@ describe("network interactive lane (#105 N7c-2)", () => {
       });
     }
 
+    // The selection keeps an id the drawn graph no longer holds: it has no datum, and stands for itself only.
+    const plain = (net: Network) => net.selection().map((s) => ({ id: s.id, datum: s.datum, members: s.members?.() }));
+    it(`${backend}: a selected module has no datum once LOD is off (#332)`, async () => {
+      const { h, net, send } = await twoModules(backend, true);
+      net.interactive({ selectable: true });
+      net.setTransform({ k: 1, x: 0, y: 0 });
+      send("pointerdown", 77.5, 90);
+      send("pointerup", 77.5, 90);
+      expect(net.selection().map((s) => s.id)).toEqual([4]);
+      net.lod(false);
+      expect(plain(net)).toEqual([{ id: 4, datum: null, members: [4] }]);
+      net.destroy();
+      h.remove();
+    });
+
+    for (const lod of [false, true]) {
+      it(`${backend}, LOD ${lod ? "on" : "off"}: a selected id past a smaller new graph has no datum (#332)`, async () => {
+        const { h, net } = await twoModules(backend, lod);
+        net.interactive({ selectable: true });
+        net.select("nodes", [6]); // the root under LOD
+        net.data(buildGraph({ nodeCount: 2, source: [0], target: [1], directed: true }));
+        const gone = [{ id: 6, datum: null, members: [6] }];
+        expect(plain(net), "before the new graph is drawn").toEqual(gone);
+        net.layout({ backend: "positions", positions: new Float32Array([70, 90, 130, 110]) });
+        net.pick(0, 0); // builds a pending tree
+        expect(plain(net), "drawn").toEqual(gone);
+        net.destroy();
+        h.remove();
+      });
+    }
+
+    for (const lod of [false, true]) {
+      it(`${backend}, LOD ${lod ? "on" : "off"}: a selected id past a smaller new graph is not dragged with the rest (#332)`, async () => {
+        const { h, net, send } = await twoModules(backend, lod);
+        net.interactive({ selectable: { multi: true }, draggable: true });
+        const g = buildGraph({ nodeCount: 2, source: [0], target: [1], directed: true });
+        net.data(g).layout({ backend: "positions", positions: new Float32Array([70, 90, 130, 110]) });
+        net.setTransform({ k: 1, x: 0, y: 0 }).pick(0, 0);
+        net.select("nodes", [0, 6]);
+        send("pointerdown", 70, 90);
+        send("pointermove", 90, 100);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); // draw a frame mid-drag
+        send("pointerup", 90, 100);
+        expect(Array.from(g.positions)).toEqual([90, 100, 130, 110]);
+        expect(net.pick(90, 100)?.id).toBe(0);
+        net.destroy();
+        h.remove();
+      });
+    }
+
+    it(`${backend}: an id past the both view's containers has no datum (#332)`, async () => {
+      const h = host();
+      const net = network(h, { width: 200, height: 200, backend });
+      await net.whenReady();
+      const graph = buildStateGraph({ stateCount: 4, stateToPhysical: [0, 0, 1, 2], source: [0, 1, 2], target: [1, 2, 3], directed: false });
+      net.stateNetwork(graph, { view: "both" });
+      net.layout({ backend: "positions", positions: new Float32Array([40, 40, 100, 100, 160, 60]) });
+      net.interactive({ selectable: { multi: true } });
+      net.select("nodes", [6, 7]); // the last container (`stateCount + 2`), and the first id past it
+      expect(plain(net)).toEqual([
+        { id: 6, datum: { aggregate: true, count: 1, level: "physical", physical: 2 }, members: [3] },
+        { id: 7, datum: null, members: [7] },
+      ]);
+      net.destroy();
+      h.remove();
+    });
+
     it(`${backend}: a selected both-view container lists its state nodes (#332)`, async () => {
       const h = host();
       const net = network(h, { width: 200, height: 200, backend });
