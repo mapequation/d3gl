@@ -947,8 +947,25 @@ export abstract class BaseEngine {
     this.pushLayers();
   }
 
+  /** Replace several layers with ONE push (#360), as a push uploads EVERY layer: `build` calls
+   *  {@link installLayer} for each. The backend first lets go of the layers it holds, which the push replaces
+   *  anyway: otherwise the old geometry of all of them stays alive beside the new until the push, instead of
+   *  one layer's at a time (#290). The push runs even if `build` throws, so the backend is never left empty.
+   *  Nothing is painted, so the last frame stays on screen until the caller paints ({@link paintLayers}, or
+   *  {@link render}). Returns false when the push is withheld and there is nothing to paint. */
+  protected replaceLayers(build: () => void): boolean {
+    this.handle?.backend.setLayers([]);
+    let pushed = false;
+    try {
+      build();
+    } finally {
+      pushed = this.pushScene();
+    }
+    return pushed;
+  }
+
   /** Install/replace a layer in the retained state: build its Scene group, apply accessors, index. The
-   *  backend sees it at the next {@link pushScene}, so several layers installed together cost one push (#360).
+   *  backend sees it at the next push, so install several layers together in one {@link replaceLayers}.
    *  The generic overload is the typed→erased seam: engines construct a `LayerSpec<D>` with
    *  their concrete datum; storage is datum-erased (`LayerSpec<unknown>`) because the engine
    *  only ever pairs `spec.data[i]` with the same spec's accessors — it never inspects a datum. */
@@ -2729,9 +2746,9 @@ export abstract class BaseEngine {
   private renderSpecs(): LayerSpec[] {
     return this.specs.filter((s) => !(this.interacting && s.hideOnInteraction));
   }
-  /** Hand the live backend every layer at the current view WITHOUT painting: for a caller that goes on to
-   *  {@link render} the frame itself. Returns false when the push is withheld from the placeholder canvas. */
-  protected pushScene(): boolean {
+  /** Hand the live backend every layer at the current view WITHOUT painting. Returns false when the push is
+   *  withheld from the placeholder canvas. */
+  private pushScene(): boolean {
     // Apply declutter to the Scene flags BEFORE the upload, so the first draw is already
     // decluttered (setTransform's per-zoom pass otherwise wouldn't run until the first gesture).
     // Runs even when the push below is withheld: the flags are Scene state the incoming WebGL
@@ -2745,9 +2762,12 @@ export abstract class BaseEngine {
     this.handle?.backend.setTransform(this.transform);
     return true;
   }
-  /** Push every layer and repaint: {@link pushScene}, then the retained and the pass-through layers. */
+  /** Push every layer and repaint: {@link pushScene}, then {@link paintLayers}. */
   private pushLayers(): void {
-    if (!this.pushScene()) return;
+    if (this.pushScene()) this.paintLayers();
+  }
+  /** Paint the pushed layers: the retained ones, then the pass-through layers. */
+  protected paintLayers(): void {
     this.render();
     // render() above clears the canvas and redraws ONLY the retained layers — it has no
     // pass-through point data, so any pass-through pixels are wiped. Repaint the PT layers

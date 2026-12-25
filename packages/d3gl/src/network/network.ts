@@ -4257,7 +4257,8 @@ export class Network extends BaseEngine {
    * emitted layers are the cut frontier rather than the full graph.
    */
   private rebuild(): this {
-    if (!this.graph) return this;
+    const graph = this.graph;
+    if (!graph) return this;
     // Every position-mutating repaint funnels through here (drag, settle, data/layout/view change;
     // streamed frames additionally mark at message time in scheduleLayoutRepaint) — so the no-LOD
     // label grid must not be trusted until rebuilt from the new coordinates (#212). Conservative
@@ -4272,7 +4273,7 @@ export class Network extends BaseEngine {
     // WebGL backend landing moments later throws away — a 611k-edge graph blocked the main thread
     // for ~9.5 s per rebuild before showing anything. Withhold it and let the upgrade paint the
     // first frame; if WebGL never arrives, BaseEngine re-installs canvas and this rebuilds for real.
-    if (!backend.setInstancedLayer && this.skipPlaceholderEmit(this.graph.nodeCount + this.graph.edgeCount)) {
+    if (!backend.setInstancedLayer && this.skipPlaceholderEmit(graph.nodeCount + graph.edgeCount)) {
       this.unregisterLanes();
       this.clearNetworkScene();
       // Nothing is drawn, so nothing is labelled — and `refreshLabels` would scan every node to
@@ -4281,7 +4282,7 @@ export class Network extends BaseEngine {
       this.render();
       return this;
     }
-    const style = this.resolvedStyleCached(this.graph);
+    const style = this.resolvedStyleCached(graph);
     // A streamed spatial tree drawn from here on is held by the lane / Scene until the next rebuild (#343).
     if (this.lodStreamed && this.lodTree === this.lodWorkerTree) this.lodStreamedDrawn = true;
 
@@ -4289,7 +4290,7 @@ export class Network extends BaseEngine {
       // WebGL: register the active instanced lane via BaseEngine's registry. Clear any Scene geometry
       // left from a previous non-WebGL backend so a backend switch doesn't double-draw.
       if (this.sceneActive) {
-        this.registerNetworkScene(this.graph, style, false);
+        this.replaceLayers(() => this.registerNetworkScene(graph, style, false));
         this.sceneActive = false;
       }
       this.syncLane();
@@ -4309,7 +4310,7 @@ export class Network extends BaseEngine {
         // tessellated here only for a frame nobody sees. Draw nothing meanwhile, as the WebGL lane does.
         this.clearNetworkScene();
       } else {
-        this.registerNetworkScene(this.graph, style, true);
+        this.replaceLayers(() => this.registerNetworkScene(graph, style, true)); // painted below, with its labels
         this.sceneActive = true;
       }
     }
@@ -6204,8 +6205,8 @@ export class Network extends BaseEngine {
   /**
    * Register the network as retained Scene layers (links under arrows under nodes) via the
    * PathContext glyph emitters. With `emit: false` the layers are registered empty — used to
-   * clear tessellated geometry when switching to the WebGL instanced lane. All layers reach the backend in
-   * one push, unpainted: {@link rebuild} paints the frame once, after its labels are placed (#360).
+   * clear tessellated geometry when switching to the WebGL instanced lane. Runs inside
+   * {@link replaceLayers}: {@link rebuild} paints the frame once, after its labels are placed (#360).
    */
   private registerNetworkScene(graph: NetworkGraph, style: ResolvedNetworkStyle, emit: boolean): void {
     // LOD on a vector backend (#138): draw the cut frontier as retained Scene layers instead of the full
@@ -6422,7 +6423,6 @@ export class Network extends BaseEngine {
         else tracePieWedges(g, wedges, graph.positions, innerRadii, screen);
       },
     });
-    this.pushScene();
   }
 
   /**
@@ -6581,7 +6581,6 @@ export class Network extends BaseEngine {
         if (circles) traceFrontierGlyphs(g, circles, frontier);
       },
     });
-    this.pushScene();
   }
 
   /** The `interactive()` options for the Canvas/SVG Scene's node layer, where no lane carries them: a click selects

@@ -192,7 +192,7 @@ guard owns the serialize budget: one DOM node per drawable buys parse time, not 
 | **`network()` highlight lane idle room** (#478): with nothing highlighted, a highlight layer with room for at most 65,536 circles (`HIGHLIGHT_IDLE_ROOM_MAX`, 36 B each) stays registered and empty, and one past it is dropped. Through the real `select()` and `pointermove`, LOD off **and** on (every leaf kept): a selection of exactly 65,536 nodes, cleared, creates or frees no GL buffer; one of all 80k, cleared, frees the layer's buffers (9); the first hover sweep after it re-creates the small layer once, the second creates and destroys 0 | **WebGL** | `network/__tests__/network-highlight-idle-perf.browser.test.ts` | 80k nodes | ✗ fixed: the selection must draw more rings than the bound |
 | **`network()` streaming fit** (#327), per streamed frame, fit on vs off at an equal view, LOD on **and** off; box once per frame, never on zoom frames or after release; no extra LOD cut or style resolution per fitted frame | **WebGL** | `network/__tests__/network-fit-stream-perf.browser.test.ts` | 50k nodes | `PERF_BROWSER_N` (max 200k) |
 | **`network()` programmatic `setTransform` with zoom enabled** (#309), LOD on **and** off: one re-cut + one Scene rebuild per call, no gesture boundary; zoom-free calls rebuild nothing | Canvas + SVG | `network/__tests__/network-vector-zoom-perf.browser.test.ts` | Canvas 20k / SVG 10k nodes | `PERF_BROWSER_N` (Canvas max 100k, SVG max 30k) |
-| **`network()` vector rebuild, a position frame** (#360), LOD off, the aggregate cut **and** LOD on with every leaf in view: exactly one `setLayers` and one `render` reach the backend per frame, whatever the number of Scene layers | Canvas + SVG | `network/__tests__/network-scene-push-perf.browser.test.ts` | 20k nodes / 40k links | `PERF_BROWSER_N` (max 40k) |
+| **`network()` vector rebuild, a position frame** (#360), LOD off, the aggregate cut **and** LOD on with every leaf in view: exactly one `setLayers` with layers and one `render` reach the backend per frame, whatever the number of Scene layers, and the backend holds no old drawable while a layer is built | Canvas + SVG | `network/__tests__/network-scene-push-perf.browser.test.ts` | 20k nodes / 40k links | `PERF_BROWSER_N` (max 40k) |
 | **`linkStroke` on a `network()` vector rebuild** (#366), LOD off: the accessor runs once per distinct weight per `style()`, never per link per rebuild (lines, arrow lines, half-arrows, self-link loops) | Canvas + SVG | `network/__tests__/link-stroke-capture.browser.test.ts` | 8 links, call counts only | none |
 | **`network()` node border with no colour** (#506), real triggers vs an explicit colour on the same engine: WebGL LOD on `setTransform` zoom sweep, WebGL LOD off position frames (`layout({ backend: "positions" })`), Canvas LOD off and on with zoom enabled (one Scene rebuild per call); the same glyph builds per leg (one per WebGL frame), worst step ≤ 1.5× + a constant | **WebGL** + Canvas | `network/__tests__/network-node-border-shade-perf.browser.test.ts` | WebGL 100k / Canvas 20k | `PERF_BROWSER_N` (WebGL max 500k, Canvas max 40k) |
 | **`network()` pan/zoom + node-drag INPUT** (#367): wheel, pan, drag and wheel+stream+drag bursts through the real d3-zoom / pointer listeners, LOD off, aggregate frontier **and** all leaves visible; no cut or render inside any handler, exactly one render + ≤1 cut per frame at the latest transform, handlers O(1) per event, the burst's frame ≤ 2× one event's (LOD-off pan/zoom frame: **count-only** — it only renders, and the render is counted; `network-sweep-perf` owns that draw's cost) | **WebGL** (draw counted, not rasterised — see below) | `network/__tests__/network-input-coalesce-perf.browser.test.ts` | 250k nodes / 748k edges, whole graph in view | `PERF_BROWSER_N` (max 250k) |
@@ -824,6 +824,21 @@ backend sees it. Consequences to keep in mind:
 - Adding a per-call rebuild back into any of these is a push-path regression, guarded by
   `core/__tests__/vector-view-perf.test.ts` (1M, ×20 pushes) and
   `map/push-layers-perf.browser.test.ts` (the real `pushLayers`, on Canvas and WebGL).
+- **A backend keeps the old geometry alive until its next `setLayers`**, so rebuild several layers in one
+  `BaseEngine.replaceLayers()` (#290, #360). It empties the backend, builds every layer, then pushes once. A
+  push uploads every layer, so `registerLayer()` per layer costs layers × all layers; one push without the
+  release holds two whole scenes. Highest live heap during one `network()` position frame, 20k nodes / 40k
+  links (forced GC and precise heap counters after each Scene group, before each hit index is replaced and
+  before each push):
+
+  | | Canvas, LOD off | SVG, LOD off | Canvas, all leaves | SVG, all leaves |
+  |---|---|---|---|---|
+  | at rest | 79 MB | 83 MB | 91 MB | 91 MB |
+  | push after each layer (before #360) | 107 MB | 111 MB | 122 MB | 122 MB |
+  | one push, backend still holding the old layers | 110 MB | 114 MB | 123 MB | 123 MB |
+  | `replaceLayers()` | 92 MB | 95 MB | 107 MB | 107 MB |
+
+  The release itself takes no measurable time (95 ms a frame on Canvas and 170 ms on SVG, with or without it).
 
 ## Continuous input draws once per animation frame (#367)
 
