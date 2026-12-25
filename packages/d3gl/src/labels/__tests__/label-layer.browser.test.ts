@@ -77,20 +77,44 @@ describe("LabelLayer styling (#224)", () => {
   });
 
   // Per-frame signature (docs/agents/performance.md): style application runs ONCE at element creation, never on the
-  // per-transform update path — a reused element is repositioned (left/top) but not restyled.
+  // per-transform update path — a reused element is repositioned (transform) but not restyled.
   it("styles once at creation: the per-transform update repositions but never restyles", () => {
     const h = host();
     const layer = new LabelLayer(h, (a) => a.text, undefined, resolveLabelStyle(undefined, undefined));
     layer.update([ANCHOR], { k: 1, x: 0, y: 0 }, VIEW);
 
     const el = el1(h);
-    const left0 = el.style.left;
+    const placed = el.style.translate;
     el.style.color = "red"; // sentinel: any per-update restyle would overwrite it
     layer.update([ANCHOR], { k: 1, x: 5, y: 9 }, VIEW); // pan — same element reused
     expect(el1(h)).toBe(el); // reconciler reused the node (no recreate per frame)
-    expect(el.style.left).not.toBe(left0); // repositioned…
+    expect(el.style.translate).not.toBe(placed); // repositioned…
     expect(el.style.color).toBe("red"); // …but NOT restyled per transform
     layer.destroy();
     h.remove();
+  });
+
+  // A class has full control of the overlay's look, its `transform` included: the placement is not in the way.
+  it.each([
+    ["the default placement", {}],
+    ["a vertically centred label", { baseline: "middle", width: 20, height: 12 }],
+  ] as const)("a class's transform applies on top of %s", (_name, placement) => {
+    const sheet = document.createElement("style");
+    sheet.textContent = ".moved { transform: translate(-30px, 7px) scale(2); }";
+    document.head.appendChild(sheet);
+    const h = host();
+    const rect = (className?: string): DOMRect => {
+      const layer = new LabelLayer(h, (a) => a.text, className, { font: "12px/1 sans-serif" });
+      layer.update([{ ...ANCHOR, ...placement }], { k: 1, x: 0, y: 0 }, VIEW);
+      const r = el1(h).getBoundingClientRect();
+      layer.destroy();
+      return r;
+    };
+    const plain = rect(), moved = rect("moved");
+    expect(moved.left - plain.left).toBeCloseTo(-30, 1);
+    expect(moved.top - plain.top).toBeCloseTo(7, 1);
+    expect(moved.width).toBeCloseTo(2 * plain.width, 1);
+    h.remove();
+    sheet.remove();
   });
 });

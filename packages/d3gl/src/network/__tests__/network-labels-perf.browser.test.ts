@@ -132,8 +132,9 @@ describe(`network.labels() per-frame cost (n=${N})`, () => {
 
   it("measures each label text ONCE — a repeated zoom sweep measures nothing (LOD off)", () => {
     // Exactly one measurement per distinct label text — every node is in view at k = 1, all N texts
-    // are distinct, and the row height comes from the font string rather than a measurement.
-    expect(atRegistration).toBe(N);
+    // are distinct, and the row height comes from the font string rather than a measurement. Plus one for
+    // the font's middle baseline, once per label set (#578).
+    expect(atRegistration).toBe(N + 1);
 
     for (const t of steps) net.setTransform(t); // warm-up: everything the sweep can reveal is cached
     spy.mockClear();

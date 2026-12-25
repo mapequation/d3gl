@@ -1,4 +1,5 @@
-import { TEXT_HALO_MITER_LIMIT, type VectorLayer, type ViewTransform, type DrawableVector, type TextData, type HoverText } from "../core/index.js";
+import { TEXT_HALO_MITER_LIMIT, hoverChip, type VectorLayer, type ViewTransform, type DrawableVector, type TextData, type HoverText } from "../core/index.js";
+import { middleBaselineDrop } from "../labels/measure.js";
 import { SvgPathContext } from "./svg-context.js";
 
 function rgba([r, g, b, a]: readonly [number, number, number, number]): string {
@@ -21,15 +22,26 @@ export function serializeTexts(texts: readonly TextData[]): string {
   return `<g${TEXT_GROUP}>${textElements(texts)}</g>`;
 }
 
+/** The `transform` that turns a rotated label (#580), and its hover chip, about the label's anchor; SVG's
+ *  rotate() takes clockwise degrees. Empty for a horizontal label. */
+function rotateAttr(td: TextData): string {
+  return td.rotation ? ` transform="rotate(${Number(((td.rotation * 180) / Math.PI).toFixed(3))} ${td.x} ${td.y})"` : "";
+}
+
+/** `<text>` elements on their alphabetic baseline, at the drop below `y` where Canvas puts it (#578): SVG's
+ *  `dominant-baseline="central"` is up to 2px lower. The drop is measured once per run of one font, so once
+ *  per call for a label set. */
 function textElements(texts: readonly TextData[]): string {
+  let measured = "";
+  let drop = 0;
   const els = texts.map((td) => {
+    const font = td.font ?? "12px sans-serif";
+    if (font !== measured) { drop = middleBaselineDrop(font); measured = font; }
     const anchor = td.align === "middle" ? "middle" : td.align === "end" ? "end" : "start";
     const fill = td.color ?? "#000";
     const op = td.opacity != null && td.opacity < 1 ? ` opacity="${td.opacity.toFixed(3)}"` : "";
     const halo = td.halo && td.halo.width > 0 ? ` stroke="${td.halo.color}" stroke-width="${td.halo.width * 2}"` : "";
-    // A rotated label (#580) turns about its anchor; SVG's rotate() takes clockwise degrees.
-    const rotate = td.rotation ? ` transform="rotate(${Number(((td.rotation * 180) / Math.PI).toFixed(3))} ${td.x} ${td.y})"` : "";
-    return `<text x="${td.x}" y="${td.y}" text-anchor="${anchor}" dominant-baseline="central"${rotate} style="font:${td.font ?? "12px sans-serif"}" fill="${fill}"${halo}${op}>${escapeXml(td.text)}</text>`;
+    return `<text x="${td.x}" y="${td.y + drop}" text-anchor="${anchor}"${rotateAttr(td)} style="font:${font}" fill="${fill}"${halo}${op}>${escapeXml(td.text)}</text>`;
   });
   return els.join("");
 }
@@ -37,11 +49,10 @@ function textElements(texts: readonly TextData[]): string {
 /** The hovered label (#496): a solid chip under the text, so it covers the trimmed label beneath. */
 export function serializeHoverText(h: HoverText | null): string {
   if (!h) return "";
-  const { text: td, width, height } = h;
-  const pad = td.halo?.width ?? 2;
-  const left = td.align === "middle" ? td.x - width / 2 : td.align === "end" ? td.x - width : td.x;
-  const chip = `<rect x="${left - pad}" y="${td.y - height / 2 - 1}" width="${width + 2 * pad}" height="${height + 2}" fill="${td.halo?.color ?? "#fff"}"/>`;
-  return `<g${TEXT_GROUP}>${chip}${textElements([td])}</g>`;
+  const { text: td } = h;
+  const chip = hoverChip(h);
+  const rect = `<rect x="${td.x + chip.x}" y="${td.y + chip.y}" width="${chip.width}" height="${chip.height}"${rotateAttr(td)} fill="${chip.color}"/>`;
+  return `<g${TEXT_GROUP}>${rect}${textElements([td])}</g>`;
 }
 
 function pathD(d: DrawableVector): string {

@@ -429,14 +429,25 @@ export interface TextData {
 export const TEXT_HALO_MITER_LIMIT = 4;
 
 /**
- * The one label shown in full while its glyph is hovered (#496): a {@link TextData} on a solid chip of
- * `width` × `height` px (centred on the text's anchor per its `align`), so it covers the trimmed twin
- * drawn beneath it. Set and cleared on its own, never through the placed set.
+ * The one label shown in full while its glyph is hovered (#496): a {@link TextData} of `width` × `height`
+ * px on a solid chip ({@link hoverChip}), so it covers the trimmed twin drawn beneath it. Set and cleared
+ * on its own, never through the placed set.
  */
 export interface HoverText {
   text: TextData;
   width: number;
   height: number;
+}
+
+/**
+ * The chip under a {@link HoverText}, in the text's own frame: `x`/`y` are relative to the text's anchor,
+ * before its `rotation` about that anchor, so a backend turns the chip as it turns the text (#585). `pad` is
+ * how far the chip reaches past each end of the text.
+ */
+export function hoverChip({ text, width, height }: HoverText): { x: number; y: number; width: number; height: number; pad: number; color: string } {
+  const pad = text.halo?.width ?? 2;
+  const left = text.align === "middle" ? -width / 2 : text.align === "end" ? -width : 0;
+  return { x: left - pad, y: -height / 2 - 1, width: width + 2 * pad, height: height + 2, pad, color: text.halo?.color ?? "#fff" };
 }
 
 /** A renderer for a Scene, implemented per target (WebGL / Canvas / SVG). */

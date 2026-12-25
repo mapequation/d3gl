@@ -1,6 +1,6 @@
 import type { Backend, RenderLayer, RenderDelta, ViewTransform, DrawableVector, PassThroughLayer, PointBatch, DrawBatch, ProjectedPath, StyleTables, TextData, HoverText } from "../core/index.js";
 import { svgFromLayers } from "../svg/index.js";
-import { TEXT_HALO_MITER_LIMIT } from "../core/index.js";
+import { TEXT_HALO_MITER_LIMIT, hoverChip } from "../core/index.js";
 import { paintTexts } from "./draw-texts.js";
 import { overlayBounds } from "./overlay-bounds.js";
 
@@ -312,20 +312,27 @@ export class CanvasBackend implements Backend {
   private paintHover(h: HoverText): void {
     const { ctx } = this;
     const td = h.text;
-    const pad = td.halo?.width ?? 2;
-    const left = (td.align === "middle" ? td.x - h.width / 2 : td.align === "end" ? td.x - h.width : td.x) - pad;
-    const top = td.y - h.height / 2 - 1;
-    const w = h.width + 2 * pad, ht = h.height + 2;
-    // Kept rectangle: the chip plus the halo's reach beyond it. The stroke is `pad` px on each side of the
-    // glyphs, and a miter join's spike at a sharp corner reaches up to TEXT_HALO_MITER_LIMIT times that (#571).
-    const m = pad * TEXT_HALO_MITER_LIMIT + 1;
+    const chip = hoverChip(h);
+    const rotation = td.rotation ?? 0;
+    // Kept rectangle: the bounds, on screen, of the chip plus the halo's reach beyond it. The stroke is `pad`
+    // px on each side of the glyphs, and a miter join's spike at a sharp corner reaches up to
+    // TEXT_HALO_MITER_LIMIT times that (#571).
+    const m = chip.pad * TEXT_HALO_MITER_LIMIT + 1;
+    const cos = Math.cos(rotation), sin = Math.sin(rotation);
+    const mid = chip.x + chip.width / 2; // the chip's centre, along the text from its anchor
+    const cx = td.x + mid * cos, cy = td.y + mid * sin;
+    const halfW = chip.width / 2 + m, halfH = chip.height / 2 + m;
+    const rx = Math.abs(cos) * halfW + Math.abs(sin) * halfH, ry = Math.abs(sin) * halfW + Math.abs(cos) * halfH;
     const cv = this.snapCanvas ?? document.createElement("canvas");
     this.snapCanvas = cv; // one reusable canvas, no per-hover allocation of a new one
-    this.hoverSnap = this.keep(cv, left - m, top - m, left + w + m, top + ht + m);
+    this.hoverSnap = this.keep(cv, cx - rx, cy - ry, cx + rx, cy + ry);
     ctx.save();
     this.setScreen();
-    ctx.fillStyle = td.halo?.color ?? "#fff";
-    ctx.fillRect(left, top, w, ht);
+    ctx.translate(td.x, td.y);
+    ctx.rotate(rotation);
+    ctx.fillStyle = chip.color;
+    ctx.fillRect(chip.x, chip.y, chip.width, chip.height);
+    this.setScreen(); // paintTexts turns the text itself
     paintTexts(ctx, [td]);
     ctx.restore();
   }

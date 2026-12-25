@@ -42,12 +42,27 @@ describe("plot().labels() — engine-owned data labels (#223)", () => {
 
     // Zoom in: the same element is reused (reconciled by id) but repositioned by the transform.
     const el0 = h.querySelector<HTMLElement>("[data-label-id='0']")!;
-    const left0 = el0.style.left;
+    const placed = el0.style.translate;
     chart.setTransform({ k: 2, x: 0, y: 0 });
     expect(h.querySelector<HTMLElement>("[data-label-id='0']")).toBe(el0); // reused, not recreated
-    expect(el0.style.left).not.toBe(left0); // re-placed on zoom
+    expect(el0.style.translate).not.toBe(placed); // re-placed on zoom
     chart.destroy();
     h.remove();
+  });
+
+  it("lets a className's transform move the overlay labels", async () => {
+    const sheet = document.createElement("style");
+    sheet.textContent = ".moved { font: 11px/1 sans-serif; transform: translateX(-30px); }";
+    document.head.appendChild(sheet);
+    const h = host();
+    const chart = plot(h, { width: 240, height: 180, backend: "webgl" });
+    await chart.whenReady();
+    chart.labels(NODES, { labelOf: (d) => d.name, anchorOf: (d) => [d.x, d.y], className: "moved" });
+    const left = labelEls(h)[0]!.getBoundingClientRect().left - h.getBoundingClientRect().left;
+    expect(left).toBeCloseTo(NODES[0]!.x - 30, 1);
+    chart.destroy();
+    h.remove();
+    sheet.remove();
   });
 
   it("styles the WebGL overlay with the same font, colour and halo as native text (#571, #577)", async () => {
@@ -230,8 +245,9 @@ describe("plot().labels() — per-frame signature (#223, docs/agents/performance
 
     const spy = vi.spyOn(CanvasRenderingContext2D.prototype, "measureText");
     chart.labels(data, { labelOf: (d) => d.name, anchorOf: (d) => [d.x, d.y], offset: [4, 0] });
-    const atRegister = spy.mock.calls.length;
-    expect(atRegister).toBe(N); // once per distinct label text — no per-datum re-measure, no estimate
+    const measured = spy.mock.calls.map(([text]) => text);
+    expect(measured.filter((t) => t !== "").length).toBe(N); // once per distinct label text — no per-datum re-measure, no estimate
+    expect(measured.length).toBe(N + 1); // plus the font's middle baseline, once per label set (#578)
 
     // A zoom sweep must NOT re-measure any text (measurement is retained on the anchors).
     spy.mockClear();
@@ -258,11 +274,11 @@ describe("plot().labels() — per-frame signature (#223, docs/agents/performance
     });
     const el0 = h.querySelector<HTMLElement>("[data-label-id='0']")!;
     expect(el0.style.color).toBe("rgb(51, 51, 51)"); // style applied at creation
-    const left0 = el0.style.left;
+    const placed = el0.style.translate;
     el0.style.color = "red"; // sentinel: any per-frame restyle would overwrite it
     chart.setTransform({ k: 1.5, x: 5, y: 5 }); // pan/zoom — same element reused
     expect(h.querySelector<HTMLElement>("[data-label-id='0']")).toBe(el0); // reused node
-    expect(el0.style.left).not.toBe(left0); // repositioned…
+    expect(el0.style.translate).not.toBe(placed); // repositioned…
     expect(el0.style.color).toBe("red"); // …but NOT restyled per transform
     chart.destroy();
     h.remove();

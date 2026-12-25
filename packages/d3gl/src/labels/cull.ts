@@ -101,6 +101,12 @@ export function labelTextRotation(box: LabelBox): number {
   return renderedRotation(box, flipped(box));
 }
 
+/** Whether the box is vertically centred on its anchor: oriented labels always are (on their axis),
+ *  plain labels with `baseline: "middle"`. The default plain box hangs below its anchor. */
+export function labelCentred(box: LabelBox): boolean {
+  return box.rotation !== undefined || box.baseline === "middle";
+}
+
 /** Local box extents in the label's own frame, origin at the anchor: `[lx0, lx1, ly0, ly1]`.
  *  Returns the effective rotation in radians (0 for a plain label; the upright flip folded in). */
 function writeExtents(box: LabelBox, out: Float64Array): number {
@@ -109,8 +115,7 @@ function writeExtents(box: LabelBox, out: Float64Array): number {
   const flip = flipped(box); // once per box: the cull runs this per candidate per frame
   const anchor = renderedAnchor(box, flip);
   const lx0 = anchor === "start" ? 0 : anchor === "end" ? -w : -w / 2;
-  // Oriented labels sit centred on their axis; plain labels honour `baseline` (default "top").
-  const ly0 = box.rotation !== undefined || box.baseline === "middle" ? -h / 2 : 0;
+  const ly0 = labelCentred(box) ? -h / 2 : 0;
   out[0] = lx0;
   out[1] = lx0 + w;
   out[2] = ly0;
@@ -122,28 +127,30 @@ function writeExtents(box: LabelBox, out: Float64Array): number {
  *  one call, never retained, so it costs no allocation and can't be observed across calls. */
 const EXTENTS = new Float64Array(4);
 
+/** An extent's start as a percentage of its length: how far the element is shifted from the anchor. */
+function shiftPct(lo: number, hi: number): number {
+  return hi > lo ? (lo / (hi - lo)) * 100 : 0;
+}
+
 /**
  * The CSS transform that renders a label in the box {@link labelGeometry} culls against, applied
- * to an element whose `left`/`top` is the anchor (with `transform-origin` at that point). Derived
+ * to an element whose top-left corner is at the anchor (with `transform-origin` at that point). Derived
  * from the same extents as the box: the element's left edge must land at `x + lx0`, i.e. a
  * `translate` of `lx0/width` — 0% / −50% / −100% for `start` / `middle` / `end`, and likewise
  * 0% / −50% vertically. Returns `""` for the default top-left box, so a caller's own `transform`
  * still applies there (back-compatible).
+ *
+ * The overlay knows where the text sits in its elements, so it passes `centredTop`: the px from the
+ * anchor to the top of a vertically centred element, used instead of −50%. It moves a plain label by
+ * that itself, so only an oriented one, whose shift must turn with it, gets it here (#578).
  */
-export function labelTransform(box: LabelBox): string {
+export function labelTransform(box: LabelBox, centredTop?: number): string {
   const rot = writeExtents(box, EXTENTS);
-  const lx0 = EXTENTS[0] ?? 0;
-  const lx1 = EXTENTS[1] ?? 0;
-  const ly0 = EXTENTS[2] ?? 0;
-  const ly1 = EXTENTS[3] ?? 0;
-  const w = lx1 - lx0;
-  const h = ly1 - ly0;
-  const txPct = w > 0 ? (lx0 / w) * 100 : 0;
-  const tyPct = h > 0 ? (ly0 / h) * 100 : 0;
-  if (box.rotation === undefined) {
-    return txPct === 0 && tyPct === 0 ? "" : `translate(${txPct}%, ${tyPct}%)`;
-  }
-  return `rotate(${(rot * 180) / Math.PI}deg) translate(${txPct}%, ${tyPct}%)`;
+  const oriented = box.rotation !== undefined;
+  const txPct = shiftPct(EXTENTS[0] ?? 0, EXTENTS[1] ?? 0);
+  const ty = centredTop === undefined ? `${shiftPct(EXTENTS[2] ?? 0, EXTENTS[3] ?? 0)}%` : oriented ? `${centredTop}px` : "0%";
+  if (!oriented) return txPct === 0 && ty === "0%" ? "" : `translate(${txPct}%, ${ty})`;
+  return `rotate(${(rot * 180) / Math.PI}deg) translate(${txPct}%, ${ty})`;
 }
 
 /**

@@ -13,6 +13,12 @@ function setup() {
   return new LabelLayer(container, (l) => String(l.text));
 }
 
+/** An element's top-left corner in the container, in px. */
+function position(el: HTMLElement): [number, number] {
+  const at = el.getBoundingClientRect(), origin = container!.getBoundingClientRect();
+  return [at.left - origin.left, at.top - origin.top];
+}
+
 describe("LabelLayer", () => {
   it("creates a positioned DOM node per visible label", () => {
     const layer = setup();
@@ -28,8 +34,7 @@ describe("LabelLayer", () => {
     expect(nodes.length).toBe(2);
     const a = container!.querySelector<HTMLElement>('[data-label-id="a"]')!;
     expect(a.textContent).toBe("A");
-    expect(a.style.left).toBe("0px");
-    expect(a.style.top).toBe("0px");
+    expect(position(a)).toEqual([0, 0]);
     layer.destroy();
   });
 
@@ -41,8 +46,7 @@ describe("LabelLayer", () => {
       { width: 100, height: 100 },
     );
     const a = container!.querySelector<HTMLElement>('[data-label-id="a"]')!;
-    expect(a.style.left).toBe("50px");
-    expect(a.style.top).toBe("60px");
+    expect(position(a)).toEqual([50, 60]);
     layer.destroy();
   });
 

@@ -194,3 +194,38 @@ describe("network.labels({ maxWidth }) (#496) hover — canvas", () => {
     net.destroy(); h.remove();
   });
 });
+
+describe.each(["canvas", "svg"] as const)("network.labels({ maxWidth }) hover across a backend swap (#585), webgl to %s and back", (native) => {
+  it("shows the full label on the live backend only", async () => {
+    const { net, h, hoverAt } = await setup("webgl", { maxWidth: MAX });
+    const overlay = () => [...h.querySelectorAll("[data-label-id]")].map((e) => e.textContent ?? "");
+    /** The labels the native backend shows: their texts (SVG), or the pixels between nodes 0 and 1 (Canvas),
+     *  which only the full label covers from end to end. */
+    const drawn = () => {
+      if (native === "svg") return [...h.querySelectorAll("svg text")].map((e) => e.textContent ?? "");
+      const cv = h.querySelector("canvas")!;
+      const px = cv.width / 220; // device px per CSS px
+      return [...cv.getContext("2d")!.getImageData(50 * px, 90 * px, 40 * px, 20 * px).data];
+    };
+    hoverAt(30, 100); // node 0
+    expect(overlay()).toContain(LONG);
+
+    net.setBackend(native);
+    await net.whenReady();
+    expect(overlay()).toEqual([]); // no stale HTML label over the new backend
+    const hovered = drawn();
+    if (native === "svg") expect(hovered).toContain(LONG);
+    hoverAt(110, 20); // leave
+    expect(drawn()).not.toEqual(hovered); // so the new backend was showing the hover
+    hoverAt(30, 100);
+    expect(drawn()).toEqual(hovered);
+
+    net.setBackend("webgl");
+    await net.whenReady();
+    expect(overlay().filter((t) => t === LONG).length).toBe(1);
+    expect(overlay().length).toBe(3);
+    hoverAt(110, 20);
+    expect(overlay()).not.toContain(LONG);
+    net.destroy(); h.remove();
+  });
+});
