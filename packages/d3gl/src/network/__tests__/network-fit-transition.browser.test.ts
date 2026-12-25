@@ -4,6 +4,8 @@ import { Network, type NetworkOptions } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import type { ModuleNode } from "../modules.js";
 import type { ViewTransform } from "../../core/index.js";
+import { DEFAULT_LABEL_TEXT } from "../../labels/label-layer.js";
+import { middleBaselineDrop } from "../../labels/measure.js";
 import { easeCubicInOut } from "../transition.js";
 import { layoutBox, layoutFitTransform } from "../fit.js";
 
@@ -532,13 +534,14 @@ describe("fit + transition on Canvas and SVG: each frame's retained scene is cut
           expect(num(m[2])).toBeCloseTo(t.k * (graph.positions[2 * i + 1] ?? NaN) + t.y, 2);
           expect(num(m[3])).toBeCloseTo(4, 6);
         });
-        // Labels: on their nodes, at this frame.
+        // Labels: on their nodes, at this frame (drawn on the alphabetic baseline, a font's drop lower, #578).
+        const drop = middleBaselineDrop(DEFAULT_LABEL_TEXT.font);
         const labels = [...mid.matchAll(/<text x="([^"]+)" y="([^"]+)"[^>]*>n(\d+)<\/text>/g)];
         expect(labels.length, "no label was placed").toBeGreaterThan(0);
         for (const m of labels) {
           const i = num(m[3]);
           expect(num(m[1])).toBeCloseTo(t.k * (graph.positions[2 * i] ?? NaN) + t.x, 2);
-          expect(num(m[2])).toBeCloseTo(t.k * (graph.positions[2 * i + 1] ?? NaN) + t.y, 2);
+          expect(num(m[2]) - drop).toBeCloseTo(t.k * (graph.positions[2 * i + 1] ?? NaN) + t.y, 2);
         }
         // Links: a 1px screen width baked into world units at this frame's k.
         const widths = [...mid.matchAll(/<path d="[^"]*" fill="none" stroke="[^"]*" stroke-width="([^"]+)"/g)];

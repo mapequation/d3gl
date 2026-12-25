@@ -5,9 +5,9 @@ import { svgFromLayers, serializeTexts } from "../serialize.js";
 describe("serializeTexts (#105 N7b-2)", () => {
   it("emits a screen-space <text> per label with anchor, font, fill and escaped content", () => {
     const svg = serializeTexts([{ x: 10, y: 20, text: "A & B <x>", font: "600 11px sans-serif", color: "#222", align: "middle" }]);
-    expect(svg).toContain('<text x="10" y="20"');
+    expect(svg).toContain('<text x="10" y="23.85"'); // the alphabetic baseline, below the middle one at y = 20 (#578)
     expect(svg).toContain('text-anchor="middle"');
-    expect(svg).toContain('dominant-baseline="central"');
+    expect(svg).not.toContain("dominant-baseline");
     expect(svg).toContain("font:600 11px sans-serif");
     expect(svg).toContain('fill="#222"');
     expect(svg).toContain("A &amp; B &lt;x&gt;"); // XML-escaped

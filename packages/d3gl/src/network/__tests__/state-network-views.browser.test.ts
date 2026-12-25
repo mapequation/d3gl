@@ -5,6 +5,7 @@ import { buildGraph } from "../graph.js";
 import type { NodeRadiusSpec } from "../glyphs.js";
 import { physicalPieWedges } from "../pie.js";
 import type { ModulePathNode } from "../module-colors.js";
+import { middleBaselineDrop } from "../../labels/measure.js";
 import { WebGLBackend } from "../../webgl/webgl-backend.js";
 import type { InstancedHighlight, InstancedLayer } from "../../core/backend.js";
 import type { HoverHit } from "../../map/base-engine.js";
@@ -686,7 +687,8 @@ function exportGeometry(svg: string): ExportGeometry {
     if (m) out.starts.push(toPx(p, Number(m[1]), Number(m[2])));
   }
   for (const t of root?.querySelectorAll("text") ?? []) {
-    const [x, y] = toPx(t, Number(t.getAttribute("x")), Number(t.getAttribute("y")));
+    // The label's anchor line: SVG text is drawn on its alphabetic baseline, a font's drop below it (#578).
+    const [x, y] = toPx(t, Number(t.getAttribute("x")), Number(t.getAttribute("y")) - middleBaselineDrop(t.style.font));
     out.texts.push({ text: t.textContent ?? "", x, y });
   }
   holder.remove();

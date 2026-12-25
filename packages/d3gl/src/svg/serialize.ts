@@ -1,4 +1,5 @@
 import { TEXT_HALO_MITER_LIMIT, hoverChip, type VectorLayer, type ViewTransform, type DrawableVector, type TextData, type HoverText } from "../core/index.js";
+import { middleBaselineDrop } from "../labels/measure.js";
 import { SvgPathContext } from "./svg-context.js";
 
 function rgba([r, g, b, a]: readonly [number, number, number, number]): string {
@@ -27,13 +28,20 @@ function rotateAttr(td: TextData): string {
   return td.rotation ? ` transform="rotate(${Number(((td.rotation * 180) / Math.PI).toFixed(3))} ${td.x} ${td.y})"` : "";
 }
 
+/** `<text>` elements on their alphabetic baseline, at the drop below `y` where Canvas puts it (#578): SVG's
+ *  `dominant-baseline="central"` is up to 2px lower. The drop is measured once per run of one font, so once
+ *  per call for a label set. */
 function textElements(texts: readonly TextData[]): string {
+  let measured = "";
+  let drop = 0;
   const els = texts.map((td) => {
+    const font = td.font ?? "12px sans-serif";
+    if (font !== measured) { drop = middleBaselineDrop(font); measured = font; }
     const anchor = td.align === "middle" ? "middle" : td.align === "end" ? "end" : "start";
     const fill = td.color ?? "#000";
     const op = td.opacity != null && td.opacity < 1 ? ` opacity="${td.opacity.toFixed(3)}"` : "";
     const halo = td.halo && td.halo.width > 0 ? ` stroke="${td.halo.color}" stroke-width="${td.halo.width * 2}"` : "";
-    return `<text x="${td.x}" y="${td.y}" text-anchor="${anchor}" dominant-baseline="central"${rotateAttr(td)} style="font:${td.font ?? "12px sans-serif"}" fill="${fill}"${halo}${op}>${escapeXml(td.text)}</text>`;
+    return `<text x="${td.x}" y="${td.y + drop}" text-anchor="${anchor}"${rotateAttr(td)} style="font:${font}" fill="${fill}"${halo}${op}>${escapeXml(td.text)}</text>`;
   });
   return els.join("");
 }

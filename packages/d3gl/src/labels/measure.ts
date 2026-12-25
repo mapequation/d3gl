@@ -47,10 +47,11 @@ export function fontRowHeight(font: string): number {
 }
 
 /** How far below a `"middle"` baseline Canvas puts the font's alphabetic baseline, in px (#578): where
- *  native text sits relative to its `y`. `font` is a canvas font shorthand; 0 without a DOM. */
+ *  native text sits relative to its `y`. The overlay and SVG text take it from here, so all three draw on
+ *  one line. `font` is a canvas font shorthand. */
 export function middleBaselineDrop(font: string): number {
   const ctx = context();
-  if (!ctx) return 0;
+  if (!ctx) return fontPx(font) * 0.35; // no DOM: coarse fallback, about right for common fonts
   ctx.font = font;
   ctx.textBaseline = "middle";
   const drop = -ctx.measureText("").alphabeticBaseline;
