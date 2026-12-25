@@ -48,13 +48,14 @@ export interface LayerOptions<F extends GeoInput = GeoInput> extends Interactive
 export interface RotationOptions {
   /** Wheel-zoom limits as multiples of the fitted scale. Default [0.5, 8]. */
   scaleExtent?: [number, number];
-  /** Called with the new `[lambda, phi, gamma]` after each rotation step. */
+  /** Called with the drawn `[lambda, phi, gamma]` after each frame of a rotation drag: at most once per
+   *  animation frame, however many pointer moves arrive, and always with the last rotation. */
   onRotate?: (rotation: Angles) => void;
 }
 
 /**
  * Retained per-retained-layer record for re-projection (setProjection / rotation / resize).
- * `rebuild` is a closure that re-registers the layer against the CURRENT projection — it
+ * `rebuild` is a closure that rebuilds the layer against the CURRENT projection, without pushing — it
  * captures the layer's datum type `F` (and its data array reference, which `appendToLayer`
  * mutates in place), so the datum-erased engine store never has to recover `F`: the same
  * existential seam as Plot's per-layer sync closures (#221). `fitData` is that same live
@@ -82,6 +83,10 @@ export class GeoMap extends BaseEngine {
   /** The last requested interaction, so it can be re-applied (re-dispatched per projection kind)
    *  after a projection switch. */
   private interactionRequest: { extent: [number, number]; onTransform?: (t: ViewTransform) => void } | null = null;
+  /** The latest rotation a drag set on the projection that is not drawn yet. */
+  private frameRotation: Angles | null = null;
+  /** `enableRotation`'s `onRotate`, told the drawn rotation once per frame. */
+  private rotationListener: RotationOptions["onRotate"];
 
   constructor(host: HTMLElement, opts: GeoMapOptions) {
     super(host, opts);
@@ -236,7 +241,7 @@ export class GeoMap extends BaseEngine {
     this.defs = this.defs.filter((d) => d.name !== name).concat({
       name,
       hideOnInteraction: !!opts.hideOnInteraction,
-      rebuild: () => this.registerLayer(this.buildSpec(name, list, opts)),
+      rebuild: () => this.installLayer(this.buildSpec(name, list, opts)),
       fitData: list,
     });
     this.registerLayer(this.buildSpec(name, list, opts));
@@ -290,9 +295,11 @@ export class GeoMap extends BaseEngine {
   }
 
   /** Drag to trackball-rotate a spherical projection; wheel to scale it. Re-projects
-   *  on the CPU per frame and pushes the result to whatever backend is live, so every
-   *  backend (canvas, svg, webgl) renders the identical crisp vector geometry. Layers
-   *  flagged hideOnInteraction are hidden mid-gesture so dense data needn't re-project
+   *  on the CPU and pushes the result to whatever backend is live, so every
+   *  backend (canvas, svg, webgl) renders the identical crisp vector geometry. That is
+   *  O(vertices of the visible layers), so the handlers only move the projection and ask for
+   *  the engine's coalesced frame ({@link drawFrame}): once per animation frame, not per event.
+   *  Layers flagged hideOnInteraction are hidden mid-gesture so dense data needn't re-project
    *  per frame. (A GPU-side shader-projected globe — no per-frame CPU reprojection — is a
    *  possible future optimization; the backend retains dormant globe-rendering support.) */
   enableRotation(opts: RotationOptions = {}): this {
@@ -308,7 +315,17 @@ export class GeoMap extends BaseEngine {
     let active = false;
     // Wheel zoom has no natural "end"; debounce one so hideOnInteraction layers
     // hide while zooming the globe and re-project once the wheel goes quiet.
-    let wheelEnd: ReturnType<typeof setTimeout> | null = null;
+    let wheelEnd: ReturnType<typeof setTimeout> | undefined;
+    this.rotationListener = opts.onRotate;
+
+    // The gesture ends: draw its last rotation and scale now, every layer included. The flag is cleared
+    // directly, as setInteracting(false) would first push the hidden layers at their old projection.
+    const settle = (): void => {
+      clearTimeout(wheelEnd);
+      this.interacting = false;
+      this.requestRedraw();
+      this.flushFrame();
+    };
 
     const at = (e: PointerEvent): [number, number] => {
       const r = host.getBoundingClientRect();
@@ -331,30 +348,23 @@ export class GeoMap extends BaseEngine {
       const q1 = versor.multiply(q0, versor.delta(v0, versor.cartesian(inv)));
       const rot = versor.rotation(q1);
       this.projection.rotate(rot);
-      this.rebuildLayers({ skipHidden: true });
-      opts.onRotate?.(rot);
+      this.frameRotation = rot;
+      this.requestRedraw();
     };
     const up = (e: PointerEvent): void => {
       if (!active) return;
       active = false;
-      // Clear the flag directly (no extra push) so the rebuild below re-projects and
-      // re-pushes every layer — including the hidden ones — at the final rotation.
-      this.interacting = false;
       try { host.releasePointerCapture?.(e.pointerId); } catch { /* synthetic event: no active pointer */ }
-      this.rebuildLayers(); // re-project all (incl. hidden) at the final rotation
+      settle();
     };
     const wheel = (e: WheelEvent): void => {
       e.preventDefault();
       this.setInteracting(true); // drops hideOnInteraction layers while zooming
       const s = Math.max(scale0 * minK, Math.min(scale0 * maxK, this.projection.scale() * Math.exp(-e.deltaY * 0.001)));
       this.projection.scale(s);
-      this.rebuildLayers({ skipHidden: true });
-      if (wheelEnd) clearTimeout(wheelEnd);
-      wheelEnd = setTimeout(() => {
-        wheelEnd = null;
-        this.interacting = false;
-        this.rebuildLayers(); // re-project all (incl. hidden) once the wheel settles
-      }, 200);
+      this.requestRedraw();
+      clearTimeout(wheelEnd);
+      wheelEnd = setTimeout(() => { if (!active) settle(); }, 200); // during a drag, its release settles
     };
 
     host.addEventListener("pointerdown", down);
@@ -368,19 +378,32 @@ export class GeoMap extends BaseEngine {
       host.removeEventListener("pointerup", up);
       host.removeEventListener("pointercancel", up);
       host.removeEventListener("wheel", wheel);
-      if (wheelEnd) clearTimeout(wheelEnd);
+      if (this.interacting) settle(); // detached mid-gesture: nothing else would draw its end
+      this.rotationListener = undefined;
     });
     return this;
   }
 
-  /** Re-register layers against the current projection (re-project once). During a
-   *  rotation drag, skipHidden avoids re-projecting hideOnInteraction layers. */
+  /** The rotation gesture's frame: re-project once at the projection's latest rotation and scale. */
+  protected override drawFrame(): void {
+    this.rebuildLayers({ skipHidden: this.interacting });
+    const rotation = this.frameRotation;
+    this.frameRotation = null;
+    if (rotation) this.rotationListener?.(rotation);
+  }
+
+  /** Re-project every retained layer against the current projection, then push and paint once (the
+   *  pass-through layers too). During a rotation drag, skipHidden avoids re-projecting
+   *  hideOnInteraction layers. */
   private rebuildLayers(o: { skipHidden?: boolean } = {}): void {
-    for (const def of this.defs) {
-      if (o.skipHidden && def.hideOnInteraction) continue;
-      // The rebuild closure re-registers this layer's typed data against the current projection.
-      def.rebuild();
-    }
+    if (this.defs.length === 0) return;
+    const pushed = this.replaceLayers(() => {
+      for (const def of this.defs) {
+        if (o.skipHidden && def.hideOnInteraction) continue;
+        def.rebuild();
+      }
+    });
+    if (pushed) this.paintLayers();
   }
 
   private buildSpec<F extends GeoInput>(name: string, list: F[], opts: LayerOptions<F>): LayerSpec<F> {
