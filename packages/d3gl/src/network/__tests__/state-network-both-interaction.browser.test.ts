@@ -24,9 +24,11 @@ const STATE_TO_PHYSICAL = [0, 0, 0, 1, 1, 2];
 const S = STATE_TO_PHYSICAL.length;
 const P = 3;
 
-/** A new spec object on every call, resolving to the same radii: each state node 6, each physical node 24 (the
- *  physical view's size, which world mode draws the physical nodes at, D5). */
-const sizes = (): NodeRadiusSpec => (_value, _index, graph) => (graph.nodeCount === P ? 24 : 6);
+/** Each state node's radius is 6, each physical node's 24 (the physical view's size, which world mode draws the
+ *  physical nodes at, D5). */
+const sizeIn = (graph: { readonly nodeCount: number }): number => (graph.nodeCount === P ? 24 : 6);
+/** A new spec object on every call, resolving to the same radii. */
+const sizes = (): NodeRadiusSpec => (_value, _index, graph) => sizeIn(graph);
 
 function fixture() {
   return buildStateGraph({ stateCount: S, stateToPhysical: STATE_TO_PHYSICAL, source: [0, 1, 3, 2], target: [3, 5, 5, 4], directed: false });
@@ -242,6 +244,33 @@ describe("state network both view: interaction hits what is drawn (#509)", () =>
     const kept = state(1);
     expect([kept.x, kept.y]).toEqual([dropped.x, dropped.y]);
   });
+
+  // A scale can return such radii: a log scale at flow 0, a linear one extrapolated below 0 (#524).
+  for (const [sizeMode, level, radius] of [
+    ["world", "physical", NaN],
+    ["world", "physical", -1],
+    ["world", "physical", Infinity],
+    ["world", "state", NaN],
+    ["world", "state", -1],
+    ["screen", "state", NaN],
+    ["screen", "state", -1],
+  ] as const) {
+    it(`${sizeMode} mode: an unrelated style() call keeps a dragged state node when another ${level} node's radius is ${radius}`, async () => {
+      const { h, net, state } = await setup(sizeMode, 1);
+      // The last node of the level gets the radius: physical node 2, or its one state node. State node 1 is in physical node 0.
+      const count = level === "physical" ? P : S;
+      net.style({ nodeRadius: (_value, index, graph) => (graph.nodeCount === count && index === count - 1 ? radius : sizeIn(graph)) });
+      net.toPNG();
+      const before = state(1);
+      await drag(h, [[before.x, before.y], [before.x + 6, before.y], [before.x + 6, before.y]]);
+      const dropped = state(1);
+      expect(Math.hypot(dropped.x - before.x, dropped.y - before.y), "the drag did not move the state node").toBeGreaterThan(1);
+      net.style({ linkWidth: 2 });
+      net.toPNG();
+      const kept = state(1);
+      expect([kept.x, kept.y]).toEqual([dropped.x, dropped.y]);
+    });
+  }
 });
 
 type Rgba = readonly [number, number, number, number];
