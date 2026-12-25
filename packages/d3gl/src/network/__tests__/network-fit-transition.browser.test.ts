@@ -6,6 +6,7 @@ import type { ModuleNode } from "../modules.js";
 import type { ViewTransform } from "../../core/index.js";
 import { easeCubicInOut } from "../transition.js";
 import { layoutBox, layoutFitTransform } from "../fit.js";
+import { queueFrames } from "./_frame-queue.js";
 
 /**
  * `layout({ fit: true })` beyond streaming (#427), through the real engine and d3-zoom on a real host:
@@ -149,25 +150,17 @@ interface Stepper {
   restore(): void;
 }
 function stepper(): Stepper {
-  const realRaf = globalThis.requestAnimationFrame;
-  const realCaf = globalThis.cancelAnimationFrame;
-  const queue = new Map<number, FrameRequestCallback>();
-  let id = 0;
-  globalThis.requestAnimationFrame = (cb) => (queue.set(++id, cb), id);
-  globalThis.cancelAnimationFrame = (i) => void queue.delete(i);
+  const frames = queueFrames();
   let clock = 0;
   const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
   return {
     step(ms) {
       clock += ms;
-      const due = [...queue.values()];
-      queue.clear();
-      for (const cb of due) cb(clock);
+      frames.flush(clock);
     },
     restore() {
       now.mockRestore();
-      globalThis.requestAnimationFrame = realRaf;
-      globalThis.cancelAnimationFrame = realCaf;
+      frames.restore();
     },
   };
 }
@@ -608,17 +601,8 @@ describe("a cold nested map frames its actual bounds, not the root disc (#427)",
     net.data(graph, { modules }).lod(false).style({ nodeRadius: 2, sizeMode: "screen" }).enableZoom([0.001, 100]);
     // Repaint every streamed depth frame as it arrives: a real frame loop coalesces depth frames the worker
     // posts faster than it paints (all of them, on a loaded machine), which would leave nothing to compare.
-    const realRaf = globalThis.requestAnimationFrame;
-    const realCaf = globalThis.cancelAnimationFrame;
-    const queue = new Map<number, FrameRequestCallback>();
-    let id = 0;
-    globalThis.requestAnimationFrame = (cb) => (queue.set(++id, cb), id);
-    globalThis.cancelAnimationFrame = (i) => void queue.delete(i);
-    net.flushFrames = () => {
-      const due = [...queue.values()];
-      queue.clear();
-      for (const cb of due) cb(performance.now());
-    };
+    const frames = queueFrames();
+    net.flushFrames = () => frames.flush();
     try {
       const framed = net.framings.length;
       net.layout({ backend: "worker", nested: true, fit: true });
@@ -639,8 +623,7 @@ describe("a cold nested map frames its actual bounds, not the root disc (#427)",
       // The root disc it used to keep framed this map at under two thirds of the fit's fill.
       expect(framingOf(graph.positions, rootDisc).fill).toBeLessThan(0.7);
     } finally {
-      globalThis.requestAnimationFrame = realRaf;
-      globalThis.cancelAnimationFrame = realCaf;
+      frames.restore();
       net.destroy();
     }
   });

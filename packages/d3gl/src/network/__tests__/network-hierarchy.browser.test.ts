@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { network, type NetworkHit } from "../network.js";
+import { network, Network, type NetworkHit } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import { buildModuleLODTree, type ModuleNode } from "../modules.js";
 import { nestedLayout } from "../nested-layout.js";
+import { queueFrames } from "./_frame-queue.js";
 
 // Count module-tree builds (#326): the engine must build the tree once per (graph, hierarchy), not once
 // per lod()/layout() call, and never on the pick path.
@@ -61,6 +62,15 @@ function expectedNested(g: NetworkGraph, records: ModuleNode[]): number[] {
   const parent = tree.parent;
   if (!parent) throw new Error("module trees carry a parent map");
   return Array.from(nestedLayout({ ...tree, parent }, { radius: 10 * Math.sqrt(g.nodeCount), size: g.flow ?? undefined }).positions);
+}
+
+/** Tells the test when a streamed layout frame has landed and its coalesced repaint is requested. */
+class StreamProbe extends Network {
+  onStreamed: () => void = () => {};
+  protected override scheduleLayoutRepaint(): void {
+    super.scheduleLayoutRepaint();
+    this.onStreamed();
+  }
 }
 
 const pathOf = (hit: { datum: unknown } | null): readonly number[] | undefined => (hit?.datum as NetworkHit | undefined)?.path;
@@ -126,7 +136,7 @@ describe("engine-owned module hierarchy — data(graph, { modules }) (#326)", ()
   });
 
   it("a nested worker layout under a structural cut keeps the LOD geometry on every streamed depth frame", async () => {
-    const net = network(host(), { width: 200, height: 200 });
+    const net = new StreamProbe(host(), { width: 200, height: 200 });
     await net.whenReady();
     const g = graph();
     net.data(g, { modules: MODULES }).lod({ source: "structure", declutter: false }).layout({ backend: "positions", positions: POSITIONS });
@@ -145,12 +155,26 @@ describe("engine-owned module hierarchy — data(graph, { modules }) (#326)", ()
       }
       return rebuild();
     };
-    net.layout({ backend: "worker", nested: true }); // cold: streams one frame per depth
-    await net.whenSettled();
-    expect(Array.from(g.positions)).toEqual(expectedNested(g, MODULES));
-    expect(drift.length).toBeGreaterThan(2); // the depth frames really were repainted
-    expect(Math.max(...drift), `drift per rebuild: ${drift.join(", ")}`).toBeLessThan(1e-3);
-    net.destroy();
+    // Run the coalesced frame of each streamed depth as it arrives: a real frame loop folds the depths the
+    // worker posts faster than it paints into one repaint, which would leave some of them unchecked.
+    const frames = queueFrames();
+    const repaints: number[] = [];
+    net.onStreamed = () => {
+      const before = drift.length;
+      frames.flush();
+      repaints.push(drift.length - before);
+    };
+    try {
+      net.layout({ backend: "worker", nested: true }); // cold: streams one frame per depth
+      await net.whenSettled();
+      expect(Array.from(g.positions)).toEqual(expectedNested(g, MODULES));
+      // The three depths (top modules, sub-modules, leaves), then the final layout, each repainted once.
+      expect(repaints).toEqual([1, 1, 1, 1]);
+      expect(Math.max(...drift), `drift per rebuild: ${drift.join(", ")}`).toBeLessThan(1e-3);
+    } finally {
+      frames.restore();
+      net.destroy();
+    }
   });
 
   it("lod(false) keeps the hierarchy: re-enabling LOD and nested layout reuse the one cached tree", async () => {
