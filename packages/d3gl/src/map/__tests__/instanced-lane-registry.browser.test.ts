@@ -97,4 +97,30 @@ describe("BaseEngine instanced-lane registry (#108-B)", () => {
     expect(order()).toEqual(["lyr:under", "lyr:over"]);
     eng.destroy();
   });
+
+  it("draws highlight rings over every points layer, whichever lane (re-)registers last (#452)", async () => {
+    // As the Scene does: the layers in declaration order, then the highlights on top.
+    const el = host();
+    const eng = plot(el, { width: 200, height: 200, backend: "webgl" });
+    await eng.whenReady();
+    const points = (name: string, declutter?: number) =>
+      eng.points(name, [{ id: 0, x: 50, y: 50 }], { id: (d) => d.id, x: (d) => d.x, y: (d) => d.y, radius: 5, selectable: true, declutter });
+    const order = () => [...(eng as unknown as { handle: { backend: { instanced: Map<string, object> } } }).handle.backend.instanced.keys()];
+
+    points("a", 4);
+    eng.select("a", [0]);
+    points("b", 4); // a new layer while a's ring is drawn
+    expect(order()).toEqual(["points:a", "points:b", "points:a:hl:ring"]);
+    points("b"); // back to the Scene, then to its lane again
+    points("b", 4);
+    expect(order()).toEqual(["points:a", "points:b", "points:a:hl:ring"]);
+    // A new backend for a lost context (#599): every lane is emitted again, a's ring before b.
+    const lost = (eng as unknown as { handle: { backend: object } }).handle.backend;
+    el.querySelector("canvas")?.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+    eng.setBackend("webgl");
+    await eng.whenReady();
+    expect((eng as unknown as { handle: { backend: object } }).handle.backend).not.toBe(lost);
+    expect(order()).toEqual(["points:a", "points:b", "points:a:hl:ring"]);
+    eng.destroy();
+  });
 });
