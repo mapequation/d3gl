@@ -436,8 +436,9 @@ the worker replies (`network/gpu/lod-relay.ts`, the stream's `FrameSink`). With 
 per-frame step (`lodFrameStep` via `answerLODGeometry`, `network/lod-refit.ts`). Six things to know:
 
 - **Transfer the topology, never clone it.** With super-edges the coarsening tree's topology is 213 MB at
-  325k nodes and 773 MB at 1M (synthetic, 4.6 edges per node). The coarsen reply transfers every buffer, and
-  the worker keeps its own copies of the few arrays a refit reads. A refit hands both buffers back and forth,
+  325k nodes and 773 MB at 1M (synthetic, 4.6 edges per node). The coarsen reply and the worker backend's own
+  layout (#399) transfer every buffer, and the worker keeps its own copies of the few arrays a refit reads
+  (`coarsenForRefit`). A refit hands both buffers back and forth,
   so a streamed frame allocates and clones nothing.
 - **A frame the worker has not returned is not on the graph.** Positions reach `graph.positions` only at
   the commit right before the repaint, with their geometry, so labels, picking and the cut never see

@@ -284,9 +284,9 @@ export type MainToWorker =
 
 /**
  * The LOD tree, posted once after the worker coarsens (only when `lod` was requested, or for a
- * {@link CoarsenMessage}). `topology`'s typed arrays are structured-cloned to the main thread — transferred
- * for a {@link CoarsenMessage}; in shared mode `sharedGeometry` is the SAB the worker writes the per-frame
- * `cx`/`cy`/`extent` into (laid out by {@link lodGeometryViews}).
+ * {@link CoarsenMessage}). `topology`'s typed arrays are transferred ({@link topologyBuffers}): the worker
+ * keeps its own copies of what a refit reads. In shared mode `sharedGeometry` is the SAB the worker writes
+ * the per-frame `cx`/`cy`/`extent` into (laid out by {@link lodGeometryViews}).
  */
 export interface LODTopologyMessage {
   type: "lod-topology";
@@ -366,17 +366,12 @@ export interface ModuleTreeMessage {
 }
 
 /**
- * The distinct buffers behind a topology's typed arrays — the transfer list that moves a worker-built
- * tree to the main thread without a copy (#428). A shared buffer is left out: it is shared, not moved.
+ * The distinct buffers behind every typed array of a coarsening or module topology — the transfer list that
+ * moves a worker-built tree to the main thread without a copy (#377, #399, #428). A shared buffer is left
+ * out: it is shared, not moved.
  */
 export function topologyBuffers(topo: LODTopology): ArrayBuffer[] {
-  return transferList([
-    topo.levelOffset, topo.childOffset, topo.children, topo.parent, topo.edgeOffset, topo.edgeNeighbors,
-    topo.superEdgeOffset, topo.superEdgeTarget, topo.superEdgeFlow, topo.depth, topo.branch,
-    topo.superEdgeInOffset, topo.superEdgeInSource, topo.superEdgeInFlow,
-    topo.moduleLinkOffset, topo.moduleLinkTarget, topo.moduleLinkFlow,
-    topo.moduleLinkInOffset, topo.moduleLinkInSource, topo.moduleLinkInFlow,
-  ]);
+  return transferList(Object.values(topo).filter((value) => ArrayBuffer.isView(value)));
 }
 
 /** The distinct, transferable (non-shared) buffers behind `views` — a `postMessage` transfer list. */

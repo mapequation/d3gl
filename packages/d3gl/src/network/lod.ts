@@ -649,7 +649,7 @@ const BRANCHING_BUCKETS = 4096;
  * topology (no positions read), so it is computed **once per tree at build** and stays valid for the
  * life of the tree, however the layout moves.
  */
-function leafBranchingOf(topo: LODTopology): number {
+export function leafBranchingOf(topo: LODTopology): number {
   const { size, leafCount, childOffset, children } = topo;
   const hist = new Uint32Array(BRANCHING_BUCKETS);
   let total = 0;

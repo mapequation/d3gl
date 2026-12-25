@@ -41,8 +41,8 @@ afterEach(() => {
 });
 
 describe("topologyBuffers (#428)", () => {
-  // The worker transfers a module tree's buffers, so the main thread receives it without a copy. The list
-  // is written by hand: a typed array added to LODTopology but not to the list would be cloned silently.
+  // The worker transfers a module tree's buffers, so the main thread receives it without a copy: an array
+  // missing from the list would be cloned silently.
   it("covers the buffer of every typed array on a module tree's topology", () => {
     const topo = buildModuleTopology(8, flattenModuleRecords(8, RECORDS), graph(), flattenModuleLinks(LINKS));
     expect(topo.superEdgeOffset).toBeDefined(); // the fixture carries super-edges…

@@ -1,6 +1,8 @@
 /**
- * The LOD worker's half of the GPU layout's LOD refit (#377) — DOM-free and pure, so the layout worker's
- * `{ type: "coarsen" }` / `{ type: "lod-geometry" }` handlers are only glue around it.
+ * The LOD tree a layout worker coarsens, refits and hands to the main thread ({@link coarsenForRefit}, for the
+ * worker backend's own layout too, #399), and the LOD worker's half of the GPU layout's LOD refit (#377) —
+ * DOM-free and pure, so the layout worker's `{ type: "coarsen" }` / `{ type: "lod-geometry" }` handlers are
+ * only glue around it.
  *
  * With LOD on, the GPU layout runs no layout in a worker, but it still needs one for the LOD tree: the
  * worker coarsens the graph into the tree's topology (as the worker backend does for its multilevel seed)
@@ -15,19 +17,20 @@
  * it already built is skipped, so the rebuilds stop once the layout has converged.
  */
 import { buildHierarchy, type CoarseLevel, type CoarsenOptions, type Hierarchy } from "./coarsen.js";
-import { flattenHierarchyToTopology, type LODTopology } from "./lod.js";
+import { flattenHierarchyToTopology, leafBranchingOf, type LODTopology } from "./lod.js";
 import { lodFrameStep, makeSpatialLODStream, makeStructureLODStream, type LODStream, type StructureStreamTree } from "./lod-frame.js";
-import { lodGeometryByteLength, lodGeometryViews, type CoarsenMessage, type LODGeometryRequest, type WorkerToMain } from "./worker-protocol.js";
+import { lodGeometryByteLength, lodGeometryViews, topologyBuffers, type CoarsenMessage, type LODGeometryRequest, type WorkerToMain } from "./worker-protocol.js";
 import { coarseSeedPlan, seedPlanTransferables } from "./gpu/seed-plan.js";
 
 /** How the worker's handlers reply: a message and the buffers it transfers. */
 export type WorkerSend = (message: WorkerToMain, transfer: Transferable[]) => void;
 
 /**
- * Coarsen `graph` into the LOD tree's topology — the tree the worker backend streams, super-edges included
- * — and the worker's own position tree for refitting it. The position tree holds **copies** of the level
- * layout and the children CSR, so every buffer of `topology` can be transferred to the main thread
- * ({@link topologyTransferables}) with no clone on either side. Its geometry is bound per refit.
+ * Coarsen `graph` into the LOD tree's topology, super-edges included, and the worker's own position tree for
+ * refitting it. The position tree holds **copies** of the level layout and the children CSR — all a refit and
+ * the crowding read of the topology — so every buffer of `topology` can be transferred to the main thread
+ * ({@link topologyBuffers}) with no clone on either side, and the worker does not keep the super-edges. The
+ * caller binds its geometry (`cx`/`cy`/`extent`/`clearZoom`) before the first refit.
  */
 export function coarsenForRefit(
   graph: CoarseLevel,
@@ -48,8 +51,8 @@ export function coarsenForRefit(
     cy: new Float32Array(0),
     extent: new Float32Array(0),
     clearZoom: new Float32Array(0),
-    radius: new Float32Array(0),
-    leafBranching: 0,
+    radius: new Float32Array(0), // the stream's leaf sizing brings the radii (lodFrameStep)
+    leafBranching: leafBranchingOf(topology),
   };
   return { topology, tree };
 }
@@ -92,15 +95,6 @@ export function answerLODGeometry(stream: LODStream, msg: LODGeometryRequest, se
   else send({ type: "lod-geometry", positions, lodFrame }, [positions.buffer, lodFrame.buffer]);
 }
 
-/** Every buffer behind `topology`'s typed arrays, each once: the transfer list that moves it to the main thread. */
-export function topologyTransferables(topology: LODTopology): ArrayBuffer[] {
-  const buffers = new Set<ArrayBuffer>();
-  for (const value of Object.values(topology)) {
-    if (ArrayBuffer.isView(value) && value.buffer instanceof ArrayBuffer) buffers.add(value.buffer);
-  }
-  return [...buffers];
-}
-
 /**
  * The layout worker's answer to a {@link CoarsenMessage}: coarsen once, then `send` the GPU seed's plan the
  * moment it is built (when `seed` was asked for, #353) — before the slower LOD topology, so the GPU seed starts
@@ -121,6 +115,6 @@ export function answerCoarsen(msg: CoarsenMessage, send: WorkerSend): LODStream 
   // The spatial stream keeps the edges for its trees' super-edge rows (#433).
   if (spatial) return makeSpatialLODStream(msg.nodeCount, msg.lodStyle, msg.lodStyleVersion, msg, msg.lodView);
   const { topology, tree } = coarsenForRefit(msg, msg.coarsen, hierarchy ?? undefined);
-  send({ type: "lod-topology", topology }, topologyTransferables(topology));
+  send({ type: "lod-topology", topology }, topologyBuffers(topology));
   return makeStructureLODStream(tree);
 }
