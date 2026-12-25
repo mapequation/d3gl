@@ -6622,7 +6622,9 @@ export class Network extends BaseEngine {
     const nodeRadiusSpec = this.styleOpts.nodeRadius ?? DEFAULT_NODE_RADIUS;
     const appSizeMode = this.styleOpts.sizeMode ?? "world";
     return {
-      nodeRadii: pack ? pack.nodeRadii : resolveNodeRadii(graph, nodeRadiusSpec),
+      // A view of its own per resolved style (no copy): the renderer re-uploads a column when its array is a new
+      // object, so an app's radius array refilled in place and passed to style() again is drawn (#524).
+      nodeRadii: (pack ? pack.nodeRadii : resolveNodeRadii(graph, nodeRadiusSpec)).subarray(),
       nodeRadiusAggregate: pack ? null : resolveNodeRadiusAggregate(graph, nodeRadiusSpec),
       importance: resolveImportance(graph, this.styleOpts.importance, nodeRadiusSpec),
       nodeFill,

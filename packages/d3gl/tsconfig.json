@@ -4,6 +4,8 @@
     "jsx": "react-jsx",
     "noEmit": true,
     "resolveJsonModule": true,
+    // The base's, plus WeakRef: used on the WebGL2 path only, and every browser with WebGL2 has it.
+    "lib": ["ES2020", "ES2021.WeakRef", "DOM"],
     // Global (ambient) types the library may use, listed so that @types/node (tests only) never leaks into it.
     "types": ["geojson"]
   },

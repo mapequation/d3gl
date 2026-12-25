@@ -32,7 +32,8 @@ export type NodeMetric = "degree" | "strength" | "flow" | ((index: number, graph
  * which is already a per-instance GPU attribute — so any of these forms is free at draw time.
  *
  * - `number` — one constant radius for every node.
- * - `Float32Array` — caller-supplied per-node radii (length must equal `nodeCount`); used as-is.
+ * - `Float32Array` — caller-supplied per-node radii (length must equal `nodeCount`); used without a copy. After
+ *   changing its values in place, pass it to `style()` again.
  * - function — `(value, index, graph) => radius`, where `value` is the node's **degree**. A bare d3
  *   scale fits here directly: `scaleSqrt().domain([1, maxDegree]).range([2, 20])`.
  * - `{ by, scale }` — feed a chosen metric through any scale: `{ by: "strength", scale }`. Use this
@@ -366,6 +367,7 @@ function toRGBA(css: string): [number, number, number, number] {
 
 /** A per-instance RGBA buffer filled with one repeated colour. */
 function fillColors(count: number, css: string): Uint8Array {
+  nodeColumnStats.fills++;
   const [r, g, b, a] = toRGBA(css);
   const colors = new Uint8Array(count * 4);
   for (let i = 0; i < count; i++) {
@@ -917,14 +919,15 @@ export function flowBorderInnerRadii(
  * instance centres *and* the resolved per-node `radii` buffer (no copies) — `radii` is already a
  * per-instance GPU attribute, so degree/flow-scaled sizing costs nothing extra at draw time. With a
  * resolved {@link ResolvedFlowBorder} it also emits the per-node ring (#104 N6).
+ *
+ * With the `cache` of a style version (#513, #524), the columns built here are built once and handed out again on
+ * every position frame: the same arrays, so the renderer skips their upload too.
  */
-export function nodeCircles(graph: NetworkGraph, style: NodeStyleResolved, cache?: NodeBorderCache): InstancedCirclesData {
+export function nodeCircles(graph: NetworkGraph, style: NodeStyleResolved, cache: NodeColumnCache = {}): InstancedCirclesData {
   const count = graph.nodeCount;
-  const colors = style.colors ?? fillColors(count, style.fill);
+  const colors = style.colors ?? (cache.nodeFills ??= fillColors(count, style.fill));
   const base = { centers: graph.positions, radii: style.radii, colors, count };
-  // With a cache (#513), the border columns are built once per style version and handed out again on every
-  // position frame: the same arrays, so the renderer skips their upload too.
-  const borders = cache ? (cache.nodeBorders ??= nodeBorderColumns(count, style, colors)) : nodeBorderColumns(count, style, colors);
+  const borders = (cache.nodeBorders ??= nodeBorderColumns(count, style, colors));
   return borders ? { ...base, ...borders } : base;
 }
 
@@ -934,19 +937,23 @@ export interface NodeBorderColumns {
   borderColors: Uint8Array;
 }
 
-/** Where {@link nodeCircles} keeps the node layer's {@link NodeBorderColumns} between position frames (#513).
- *  Unset (or `null`, no border): built on the next call. Never mutated in place once set. */
-export interface NodeBorderCache {
+/** Where {@link nodeCircles} keeps the node-layer columns it builds, for one style version: set by its first call,
+ *  then the same arrays every position frame. Never mutated in place once set. */
+export interface NodeColumnCache {
+  /** The flow-border or node-border columns (#513); `null` without a border. */
   nodeBorders?: NodeBorderColumns | null;
+  /** The fill-colour column of a single-colour fill (#524), 4 B per node. Per-node colours come with the style. */
+  nodeFills?: Uint8Array;
 }
 
-/** Border-column builds (#513), for the per-frame guards: with LOD off, one per style version, none per position frame. */
-export const nodeBorderColumnStats = { builds: 0 };
+/** Builds of the node layer's border columns (#513) and single-colour fill column (#524), for the per-frame guards:
+ *  with LOD off, at most one of each per style version, none per position frame. */
+export const nodeColumnStats = { borders: 0, fills: 0 };
 
 /** The node layer's flow-border or node-border columns from the style and the node fill `colors`; `null` without a border. O(nodes). */
 function nodeBorderColumns(count: number, style: NodeStyleResolved, colors: ArrayLike<number>): NodeBorderColumns | null {
   if (style.border) {
-    nodeBorderColumnStats.builds++;
+    nodeColumnStats.borders++;
     const { metric, scale, flow, color, colors: explicit, darken } = style.border;
     // `darken` (no explicit ring colour) ⇒ each node's ring = its own fill darkened.
     const borderNodeColors = darken !== undefined ? darkenColors(colors, count, darken) : explicit;
@@ -954,7 +961,7 @@ function nodeBorderColumns(count: number, style: NodeStyleResolved, colors: Arra
     return buildBorders(count, style.radii, widths.valueOf, widths.scale, color, borderNodeColors);
   }
   if (style.constBorder) {
-    nodeBorderColumnStats.builds++;
+    nodeColumnStats.borders++;
     return constBorderArrays(count, style.radii, style.constBorder, colors);
   }
   return null;
@@ -2720,8 +2727,10 @@ export function networkLayers(graph: NetworkGraph, style: ResolvedNetworkStyle):
  * layout frame (#179): link/arrow colours, widths, per-edge radii/sizes/bends. Cached once per
  * resolved-style version so a layout frame reuses them (via {@link networkLayersFromCache}) instead
  * of re-running the colour/width scale accessors ~O(edgeCount) times per frame. The node circles'
- * radii and fill colours come from the resolved style, their border columns from {@link NoLodStyleCache.nodeBorders}
- * (#513), and their centres alias `graph.positions`, so a position frame rebuilds no border column.
+ * radii and per-node fill colours come from the resolved style, their single-colour fill (#524) and border columns
+ * (#513) from this cache's {@link NodeColumnCache} part, and their centres alias `graph.positions`, so a position
+ * frame rebuilds no node column. That part is filled by the first {@link networkLayersFromCache} of a style version,
+ * not by {@link noLodStyleCache}, so an LOD view's leaf-link use of the cache never builds it.
  *
  * Also carries the #162 shader-highlight **group columns** (#214) — position-independent float copies
  * of the immutable edge list + the node-identity column. They never change between position frames, so
@@ -2731,7 +2740,7 @@ export function networkLayers(graph: NetworkGraph, style: ResolvedNetworkStyle):
  * they follow the selection, not the (graph, style) version, so the network caches them separately,
  * keyed by the selection version (#240, `Network.noLodSelectedFor`).
  */
-export interface NoLodStyleCache {
+export interface NoLodStyleCache extends NodeColumnCache {
   /** Which layer shape the cache is for (must match the current style to be reusable). `"no-links"`
    *  is the nodes-only shape — {@link drawsLinks} is false, so no per-edge attrs exist at all. */
   kind: "half-arrows" | "lines" | "arrow-lines" | "no-links";
@@ -2750,10 +2759,6 @@ export interface NoLodStyleCache {
   /** The self-link loops (#505): their style columns, and position columns rewritten in place each frame.
    *  Absent without self-links. */
   loops?: SelfLoopCache;
-  /** The `nodes` layer's flow-border or node-border columns (#513): built by the first {@link networkLayersFromCache}
-   *  of a style version (not here, so an LOD view's leaf-link use of the cache never builds them), then the same
-   *  arrays every position frame. */
-  nodeBorders?: NodeBorderColumns | null;
 }
 
 /** Each link's two end offsets (#509), interleaved `[dx, dy, …]` per link in size units: its source's and its
@@ -2828,8 +2833,8 @@ export function noLodStyleCache(graph: NetworkGraph, style: ResolvedNetworkStyle
  * Assemble the no-LOD layers on a **position-only** frame (#179): rebuild ONLY the position-derived
  * endpoints/node-centres from `graph.positions`, reusing the cached style attributes in `cache`. Does
  * NOT run the colour/width scale accessors. The `nodes` layer re-runs {@link nodeCircles} (cheap:
- * centers alias `graph.positions`, colours/radii come from the cached `style`, and the border columns from
- * `cache`, #513). Must be called with the SAME `style` version the cache was built from.
+ * centers alias `graph.positions`, radii and per-node colours come from the cached `style`, and the border and
+ * single-colour fill columns from `cache`, #513, #524). Must be called with the SAME `style` version the cache was built from.
  */
 export function networkLayersFromCache(graph: NetworkGraph, style: ResolvedNetworkStyle, cache: NoLodStyleCache): InstancedLayer[] {
   const layers: InstancedLayer[] = [];
