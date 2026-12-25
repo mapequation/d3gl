@@ -261,10 +261,11 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
         expect(net.declutterStats?.glyphs ?? NaN, "the aggregates the view opened stay open").toBeGreaterThan(0.9 * opened);
         ev("pointerup", 6);
         expect(lodCrowdingPasses - crowd0, "no crowding pass at the release: the re-cool still streams").toBe(0);
+        // At rest: the pass has run, and the nodes stand still after it (a loaded machine streams with long gaps).
         let last = g.positions.slice();
         for (let i = 0, still = 0; i < 200 && still < 6; i++) {
           await new Promise((r) => setTimeout(r, 50));
-          still = g.positions.every((v, j) => v === last[j]) ? still + 1 : 0;
+          still = lodCrowdingPasses > crowd0 && g.positions.every((v, j) => v === last[j]) ? still + 1 : 0;
           last = g.positions.slice();
         }
         expect(lodCrowdingPasses - crowd0, "one crowding pass once the nodes came to rest").toBe(1);
