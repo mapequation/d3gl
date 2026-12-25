@@ -2819,6 +2819,8 @@ export abstract class BaseEngine {
     // Lost while it was built or waiting to install (an in-flight swap, the "auto" upgrade): its loss event
     // fired before the engine listened, so start the wait now (#599).
     if (next.backend.contextLost) this.startRestoreWait();
+    // Likewise a setSize during the build reached only the outgoing backend (#307).
+    next.backend.resize(this.width, this.height);
     // #273: the same withhold as pushLayers(), for the install that CREATES the placeholder —
     // `setBackend("auto")` on an engine that already carries a large scene. The placeholder is
     // left correctly sized but blank; the WebGL install right after runs this with

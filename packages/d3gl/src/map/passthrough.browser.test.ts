@@ -1091,6 +1091,30 @@ describe("passThrough surface follows a host resize (#293)", () => {
     map.destroy();
   });
 
+  // The WebGL backend is created asynchronously at the size the engine had when creation started, so a
+  // setSize before it is installed must still reach it (#307).
+  it.each(["webgl", "auto"] as const)(
+    'backend "%s": a setSize while the WebGL backend is being created reaches it (#307)',
+    async (backend) => {
+      const h = host();
+      const chart = new GLPlot(h, { width: 200, height: 200, backend });
+      // x = 250 is inside the new box only, so a surface left at 200×200 cannot show it.
+      chart.points("pts", [{ x: 250, y: 60 }], { ...red, radius: 6 });
+      chart.setSize(300, 150);
+      await chart.whenReady();
+      await chart.awaitUpgrade();
+      expect(chart.liveBackendType()).toBe("webgl");
+
+      const canvas = canvasOf(h);
+      const dpr = window.devicePixelRatio;
+      expect([canvas.style.width, canvas.style.height]).toEqual(["300px", "150px"]);
+      expect([canvas.width, canvas.height]).toEqual([Math.round(300 * dpr), Math.round(150 * dpr)]);
+      expect(chart.screenPixel(250, 60)[0]).toBeGreaterThan(180);
+      expect(chart.screenPixel(60, 60)[3]).toBeLessThan(40);
+      chart.destroy();
+    },
+  );
+
   it("canvas: a world-sized point stays at its CSS location after a non-uniform resize", async () => {
     const h = host();
     const chart = plot(h, { width: 200, height: 200, backend: "canvas" });
