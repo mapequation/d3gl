@@ -75,6 +75,34 @@ describe("geoMap projections + rotation", () => {
     map.destroy();
   });
 
+  it("a move the projection cannot invert keeps the last rotation (#290)", async () => {
+    const host = mount();
+    const projection = geoOrthographic().fitSize([200, 200], sphere);
+    // The stock orthographic inverse clamps outside the globe; others return null there.
+    const invert = projection.invert;
+    projection.invert = (p) => (Math.hypot(p[0] - 100, p[1] - 100) <= 100 ? invert?.(p) ?? null : null);
+    const map = geoMap(host, { width: 200, height: 200, projection, backend: "canvas" });
+    await map.whenReady();
+    map.layer("land", [land()], { fill: "rgb(0,128,0)" });
+    const told: { told: number; drawn: number }[] = [];
+    map.enableRotation({ onRotate: (r) => told.push({ told: r[0], drawn: projection.rotate()[0] }) });
+    const r = host.getBoundingClientRect();
+    const pointer = (type: string, x: number, y: number) =>
+      host.dispatchEvent(new PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, bubbles: true }));
+    pointer("pointerdown", 100, 100);
+    pointer("pointermove", 120, 100);
+    const rotation = projection.rotate()[0];
+    expect(rotation).toBeGreaterThan(1);
+    pointer("pointermove", 400, 10);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(told).toEqual([{ told: expect.closeTo(rotation, 9), drawn: expect.closeTo(rotation, 9) }]);
+
+    pointer("pointermove", 400, 10);
+    pointer("pointerup", 400, 10);
+    expect(projection.rotate()[0]).toBeCloseTo(rotation, 9); // the release draws it too
+    map.destroy();
+  });
+
   it("an accessor that throws while the layers are rebuilt leaves every layer drawn (#290)", async () => {
     const host = mount();
     const map = geoMap(host, { width: 200, height: 200, projection: geoEquirectangular().fitSize([200, 200], sphere), backend: "svg" });

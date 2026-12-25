@@ -343,8 +343,12 @@ export class GeoMap extends BaseEngine {
     };
     const move = (e: PointerEvent): void => {
       if (!active || !v0 || !q0) return;
+      const latest = this.projection.rotate();
       const inv = this.projection.rotate(r0).invert?.(at(e));
-      if (!inv) return;
+      if (!inv) {
+        this.projection.rotate(latest); // off the globe: keep the last rotation, not the drag's start
+        return;
+      }
       const q1 = versor.multiply(q0, versor.delta(v0, versor.cartesian(inv)));
       const rot = versor.rotation(q1);
       this.projection.rotate(rot);

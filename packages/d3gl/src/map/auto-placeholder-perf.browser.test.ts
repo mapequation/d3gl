@@ -19,7 +19,7 @@ import { describe, it, expect, vi } from "vitest";
 import { geoEquirectangular } from "d3-geo";
 import { network, Network } from "../network/network.js";
 import { buildGraph, type NetworkGraph } from "../network/graph.js";
-import { geoMap } from "./geo-map.js";
+import { geoMap, type GeoMap } from "./geo-map.js";
 import { plot } from "./plot.js";
 import { CanvasBackend } from "../canvas/canvas-backend.js";
 import type { RenderLayer, RenderDelta } from "../core/index.js";
@@ -296,6 +296,46 @@ describe(`backend "auto" placeholder paint (#273) — geoMap, ${GEO_BIG} polygon
       h.remove();
     }
   }, 240_000);
+
+  it("a re-projection withheld from the placeholder keeps its last frame, and WebGL gets every layer (#290)", async () => {
+    // Just above the placeholder budget: this leg is about correctness, not scale.
+    const small = makeCells(GEO_SMALL);
+    const big = makeCells(12_000);
+    const next = () => proj().rotate([60, 0]);
+    const layers = (map: GeoMap): GeoMap => {
+      map.layer("small", small, { fill: "rgb(60,120,200)", id: (_d, i) => i });
+      map.layer("big", big, { fill: "rgb(200,60,60)", id: (_d, i) => i });
+      return map;
+    };
+    const watch = watchCanvas();
+    const h = host();
+    const h2 = host();
+    try {
+      const map = layers(geoMap(h, { width: W, height: H, projection: proj(), backend: "auto" }));
+      const handed = watch.drawables();
+      expect(handed).toBeGreaterThanOrEqual(GEO_SMALL); // the small layer was painted
+      expect(handed).toBeLessThan(big.length); // the big one was withheld
+      // The canvas itself, as toPNG() repaints it first.
+      const onScreen = (): string => h.querySelector("canvas")?.toDataURL() ?? "";
+      const frame = onScreen();
+      map.setProjection(next()); // no await before this: the upgrade must still be in flight
+      expect(isWebGLCanvas(h)).toBe(false);
+      expect(watch.drawables()).toBe(handed);
+      expect(onScreen() === frame).toBe(true);
+      expect(await paintedPixels(frame)).toBeGreaterThan(0);
+
+      await until(() => isWebGLCanvas(h));
+      const fresh = geoMap(h2, { width: W, height: H, projection: next(), backend: "webgl" });
+      await fresh.whenReady();
+      expect(map.toSVG() === layers(fresh).toSVG()).toBe(true); // a diff of 12,000 paths helps nobody
+      fresh.destroy();
+      map.destroy();
+    } finally {
+      watch.restore();
+      h.remove();
+      h2.remove();
+    }
+  }, 120_000);
 
   it("still paints a SMALL layer on the placeholder immediately (non-vacuity)", async () => {
     const cells = makeCells(GEO_SMALL);
