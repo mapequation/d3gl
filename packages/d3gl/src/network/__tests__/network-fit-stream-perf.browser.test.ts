@@ -6,6 +6,7 @@ import type { ViewTransform } from "../../core/index.js";
 import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
 import { perfHost, zoomSteps } from "../../__tests__/engine-sweep.js";
 import type { WorkerLayoutHandle } from "../worker-transport.js";
+import { queueFrames, type FrameQueue } from "./_frame-queue.js";
 
 // Count the fit's O(nodes) box (#327): once per streamed frame while the fit is on, never otherwise.
 const box = vi.hoisted(() => ({ calls: 0 }));
@@ -163,16 +164,6 @@ function fixture(n: number): { graph: NetworkGraph; modules: ModuleNode[]; a: Fl
   return { graph: buildGraph({ nodeCount: n, source, target, directed: false }), modules, a, m, b };
 }
 
-/** The frame queue that stands in for `requestAnimationFrame` for the whole file. */
-const frames = new Map<number, FrameRequestCallback>();
-let frameId = 0;
-function flush(): void {
-  const due = [...frames.values()];
-  frames.clear();
-  const now = performance.now();
-  for (const cb of due) cb(now);
-}
-
 interface Stream {
   medianMs: number;
   /** `layoutBox` calls over the timed frames (the last round's). */
@@ -199,16 +190,11 @@ let off: Leg;
 let on: Leg;
 
 beforeAll(async () => {
-  const realRaf = globalThis.requestAnimationFrame;
-  const realCaf = globalThis.cancelAnimationFrame;
+  let frames: FrameQueue | undefined;
   try {
     const net = new FitProbe(perfHost(W, H), { width: W, height: H, backend: "webgl" });
     await net.whenReady();
-    globalThis.requestAnimationFrame = (cb) => {
-      frames.set(++frameId, cb);
-      return frameId;
-    };
-    globalThis.cancelAnimationFrame = (id) => void frames.delete(id);
+    const { flush } = (frames = queueFrames());
     const { graph, modules, a, m, b } = fixture(N);
     net.data(graph, { modules }).style({ nodeRadius: 3, sizeMode: "screen" }).enableZoom([1e-4, 1e4]);
 
@@ -293,8 +279,7 @@ beforeAll(async () => {
     on = leg();
     net.destroy();
   } finally {
-    globalThis.requestAnimationFrame = realRaf;
-    globalThis.cancelAnimationFrame = realCaf;
+    frames?.restore();
   }
 }, SETUP_MS);
 

@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { zoomTransform } from "d3-zoom";
 import { Plot, type PlotOptions } from "./plot.js";
 import type { ViewTransform } from "../core/index.js";
+import { queueFrames, type FrameQueue } from "../network/__tests__/_frame-queue.js";
 
 /**
  * Pan/zoom input draws once per animation frame (#367).
@@ -33,33 +34,17 @@ function host(): HTMLElement {
   return el;
 }
 
-/** Stands in for `requestAnimationFrame` while installed: frames run only when {@link flushFrames} says. */
-const queued = new Map<number, FrameRequestCallback>();
-let nextId = 0;
-let restore: (() => void) | null = null;
+let frames: FrameQueue | undefined;
+/** From here to the end of the test, frames run only on {@link flushFrames}. */
 function holdFrames(): void {
-  const raf = globalThis.requestAnimationFrame;
-  const caf = globalThis.cancelAnimationFrame;
-  globalThis.requestAnimationFrame = (cb) => {
-    queued.set(++nextId, cb);
-    return nextId;
-  };
-  globalThis.cancelAnimationFrame = (id) => void queued.delete(id);
-  restore = () => {
-    globalThis.requestAnimationFrame = raf;
-    globalThis.cancelAnimationFrame = caf;
-  };
+  frames = queueFrames();
 }
 function flushFrames(): void {
-  const due = [...queued.values()];
-  queued.clear();
-  const now = performance.now();
-  for (const cb of due) cb(now);
+  frames?.flush();
 }
 afterEach(() => {
-  restore?.();
-  restore = null;
-  queued.clear();
+  frames?.restore();
+  frames = undefined;
   for (const h of hosts) h.remove();
   hosts.length = 0;
 });

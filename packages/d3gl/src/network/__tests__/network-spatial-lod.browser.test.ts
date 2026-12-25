@@ -3,7 +3,7 @@ import { network, type Network, type NetworkHit } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import type { HoverHit } from "../../map/base-engine.js";
 import { buildMortonTopology, findMortonCell, leavesUnder, lodCrowdingPasses, lodStylePasses, mortonRootBox, mortonTopologyBuilds } from "../lod.js";
-import { queueFrames } from "./_frame-queue.js";
+import { queueFrames, type FrameQueue } from "./_frame-queue.js";
 import { StreamProbe } from "./_stream-probe.js";
 
 /**
@@ -260,18 +260,8 @@ describe("lod({ source: 'spatial' }) (#343)", () => {
   });
 
   it("a force drag refits the spatial tree per frame and rebuilds it once the nodes come to rest", async () => {
-    const realRaf = globalThis.requestAnimationFrame;
-    const realCaf = globalThis.cancelAnimationFrame;
-    const queue = new Map<number, FrameRequestCallback>();
-    let id = 0;
-    const step = (frames: number): void => {
-      for (let f = 0; f < frames; f++) {
-        const due = [...queue.values()];
-        queue.clear();
-        for (const cb of due) cb(performance.now());
-      }
-    };
     const { net, host } = makeNet();
+    let frames: FrameQueue | undefined;
     try {
       await net.whenReady();
       const n = 3000;
@@ -281,8 +271,7 @@ describe("lod({ source: 'spatial' }) (#343)", () => {
       net.setTransform({ k: 1, x: 200 - g.positions[0]!, y: 200 - g.positions[1]! });
       net.interactive({ draggable: true });
       expect(net.lodSource).toBe("spatial");
-      globalThis.requestAnimationFrame = (cb) => { queue.set(++id, cb); return id; };
-      globalThis.cancelAnimationFrame = (i) => void queue.delete(i);
+      frames = queueFrames();
       const r = host.getBoundingClientRect();
       const [x0, y0] = [200, 200];
       const ev = (type: string, x: number, y: number): boolean =>
@@ -293,21 +282,20 @@ describe("lod({ source: 'spatial' }) (#343)", () => {
       const styles0 = lodStylePasses;
       const crowd0 = lodCrowdingPasses;
       const before = [g.positions[4]!, g.positions[5]!];
-      step(20);
-      expect(g.positions[4] !== before[0] || g.positions[5] !== before[1], "the drag's reheat never ticked the layout").toBe(true);
+      for (let f = 0; f < 20; f++) frames.flush();
+      expect(g.positions[4]!== before[0] || g.positions[5] !== before[1], "the drag's reheat never ticked the layout").toBe(true);
       expect(mortonTopologyBuilds - builds0, "spatial trees built during the drag frames").toBe(0);
       expect(lodStylePasses - styles0, "style passes during the drag frames").toBe(0);
       expect(lodCrowdingPasses - crowd0, "crowding passes during the drag frames (#426)").toBe(0);
       // Release: the cool-down tail still only refits; its last frame rebuilds the tree once.
       ev("pointerup", x0 + 25, y0 + 15);
-      step(95);
-      expect(queue.size, "the force drag's rAF loop did not stop after its tail").toBe(0);
+      for (let f = 0; f < 95; f++) frames.flush();
+      expect(frames.pending(),"the force drag's rAF loop did not stop after its tail").toBe(0);
       expect(mortonTopologyBuilds - builds0, "one rebuild once the nodes came to rest").toBe(1);
       expect(lodStylePasses - styles0).toBe(1);
       expect(lodCrowdingPasses - crowd0, "one crowding pass with the rebuild").toBe(1);
     } finally {
-      globalThis.requestAnimationFrame = realRaf;
-      globalThis.cancelAnimationFrame = realCaf;
+      frames?.restore();
       net.destroy();
       host.remove();
     }

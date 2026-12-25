@@ -6,6 +6,7 @@ import * as lod from "../lod.js";
 import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
 import { GlBufferSpy, perfHost } from "../../__tests__/engine-sweep.js";
 import type { ViewTransform } from "../../core/index.js";
+import { queueFrames, type FrameQueue } from "./_frame-queue.js";
 
 /**
  * ENGINE-level per-frame guard for a **followed stream** (#454, docs/agents/performance.md): a warm layout
@@ -102,15 +103,6 @@ class FollowProbe extends Network {
   }
 }
 
-const frames = new Map<number, FrameRequestCallback>();
-let frameId = 0;
-function flush(): void {
-  const due = [...frames.values()];
-  frames.clear();
-  const now = performance.now();
-  for (const cb of due) cb(now);
-}
-
 interface Phase {
   medianMs: number;
   stylePasses: number;
@@ -135,19 +127,14 @@ export function defineFollowGuard(kind: "nested" | "flat"): void {
 let off: Leg;
 let on: Leg;
 beforeAll(async () => {
-  const realRaf = globalThis.requestAnimationFrame;
-  const realCaf = globalThis.cancelAnimationFrame;
+  let frames: FrameQueue | undefined;
   const spy = new GlBufferSpy();
   try {
     const host = perfHost(W, H);
     const net = new FollowProbe(host, { width: W, height: H, backend: "webgl" });
     await net.whenReady();
     net.enableZoom([1e-6, 1e6]); // the fit re-seeds d3-zoom every frame, as in the Navigator
-    globalThis.requestAnimationFrame = (cb) => {
-      frames.set(++frameId, cb);
-      return frameId;
-    };
-    globalThis.cancelAnimationFrame = (id) => void frames.delete(id);
+    const { flush } = (frames = queueFrames());
 
     const { graph, modules, a, b } = fixture(N);
     let nodeFill = 0;
@@ -273,8 +260,7 @@ beforeAll(async () => {
     on = await leg();
     net.destroy();
   } finally {
-    globalThis.requestAnimationFrame = realRaf;
-    globalThis.cancelAnimationFrame = realCaf;
+    frames?.restore();
     spy.restore();
   }
 }, SETUP_MS);

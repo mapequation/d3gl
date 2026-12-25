@@ -6,7 +6,8 @@ import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
 import { GlBufferSpy, perfHost } from "../../__tests__/engine-sweep.js";
 import type { ModuleNode } from "../modules.js";
 import type { ViewTransform } from "../../core/index.js";
-import { centredOn, collapsedGlyph, ringOnCentreLines, type Grab } from "./_ring-grab.js";
+import { queueFrames, type FrameQueue } from "./_frame-queue.js";
+import { centredOn,collapsedGlyph, ringOnCentreLines, type Grab } from "./_ring-grab.js";
 
 /**
  * ENGINE-level per-frame guard for a node-drag on the main-thread force backend (`layout({ backend:
@@ -77,16 +78,6 @@ function blockModules(n: number): ModuleNode[] {
   return out;
 }
 
-/** The frame queue that stands in for `requestAnimationFrame` for the whole file. */
-const queued = new Map<number, FrameRequestCallback>();
-let frameId = 0;
-function flush(): void {
-  const due = [...queued.values()];
-  queued.clear();
-  const now = performance.now();
-  for (const cb of due) cb(now);
-}
-
 /**
  * Counts `render()`, and with `countOnly` set does not submit it. The engine's `render()` only submits the
  * backend's draw: the tick, the LOD cut, the lane emit, the uploads and the GL buffer counts all still run.
@@ -134,8 +125,7 @@ let on: Leg;
 const modular: Record<string, Leg> = {};
 
 beforeAll(async () => {
-  const realRaf = globalThis.requestAnimationFrame;
-  const realCaf = globalThis.cancelAnimationFrame;
+  let frames: FrameQueue | undefined;
   const spy = new GlBufferSpy();
   const tick = vi.spyOn(ForceLayout.prototype, "tick");
   const setPinned = vi.spyOn(ForceLayout.prototype, "setPinned");
@@ -143,11 +133,7 @@ beforeAll(async () => {
     const host = perfHost(W, H);
     const net = new Probe(host, { width: W, height: H, backend: "webgl" });
     await net.whenReady();
-    globalThis.requestAnimationFrame = (cb) => {
-      queued.set(++frameId, cb);
-      return frameId;
-    };
-    globalThis.cancelAnimationFrame = (id) => void queued.delete(id);
+    const { flush } = (frames = queueFrames());
 
     const g = fixture(N);
     let nodeFill = 0;
@@ -289,8 +275,7 @@ beforeAll(async () => {
     }
     net.destroy();
   } finally {
-    globalThis.requestAnimationFrame = realRaf;
-    globalThis.cancelAnimationFrame = realCaf;
+    frames?.restore();
     tick.mockRestore();
     setPinned.mockRestore();
     spy.restore();

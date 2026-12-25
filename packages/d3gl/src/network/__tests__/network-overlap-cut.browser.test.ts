@@ -3,6 +3,7 @@ import { network, type Network, type NetworkLODOptions } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import type { ModuleNode } from "../modules.js";
 import { lodCrowdingPasses } from "../lod.js";
+import { queueFrames, stepFrames, type FrameQueue, type FrameStepper } from "./_frame-queue.js";
 
 /**
  * #426 through the engine: with LOD on, a graph whose glyphs do not overlap at the fit view draws every
@@ -138,18 +139,8 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
   // every tree kind, not only a spatial one (network-spatial-lod.browser.test.ts pins that one).
   for (const kind of ["structure", "modules"] as const) {
     it(`a force drag holds a ${kind} tree's crowding per frame and recomputes it once the nodes come to rest`, async () => {
-      const realRaf = globalThis.requestAnimationFrame;
-      const realCaf = globalThis.cancelAnimationFrame;
-      const queue = new Map<number, FrameRequestCallback>();
-      let id = 0;
-      const step = (frames: number): void => {
-        for (let f = 0; f < frames; f++) {
-          const due = [...queue.values()];
-          queue.clear();
-          for (const cb of due) cb(performance.now());
-        }
-      };
       const { net, host } = makeNet();
+      let frames: FrameQueue | undefined;
       try {
         await net.whenReady();
         const n = 1200;
@@ -160,8 +151,7 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
         expect(net.lodSource).toBe(kind === "structure" ? "main" : "modules"); // a main-thread tree of this kind
         net.setTransform({ k: 1, x: SIZE / 2 - (g.positions[0] ?? 0), y: SIZE / 2 - (g.positions[1] ?? 0) });
         net.interactive({ draggable: true });
-        globalThis.requestAnimationFrame = (cb) => { queue.set(++id, cb); return id; };
-        globalThis.cancelAnimationFrame = (i) => void queue.delete(i);
+        frames = queueFrames();
         const r = host.getBoundingClientRect();
         const c = SIZE / 2;
         const ev = (type: string, x: number, y: number): boolean =>
@@ -170,16 +160,15 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
         ev("pointermove", c + 25, c + 15);
         const crowd0 = lodCrowdingPasses;
         const before = [g.positions[600], g.positions[601]];
-        step(20);
+        for (let f = 0; f < 20; f++) frames.flush();
         expect(g.positions[600] !== before[0] || g.positions[601] !== before[1], "the drag's reheat never moved the rest of the graph").toBe(true);
         expect(lodCrowdingPasses - crowd0, "crowding passes during the drag frames").toBe(0);
         ev("pointerup", c + 25, c + 15);
-        step(95);
-        expect(queue.size, "the force drag's rAF loop did not stop after its tail").toBe(0);
+        for (let f = 0; f < 95; f++) frames.flush();
+        expect(frames.pending(),"the force drag's rAF loop did not stop after its tail").toBe(0);
         expect(lodCrowdingPasses - crowd0, "one crowding pass once the nodes came to rest").toBe(1);
       } finally {
-        globalThis.requestAnimationFrame = realRaf;
-        globalThis.cancelAnimationFrame = realCaf;
+        frames?.restore();
         net.destroy();
         host.remove();
       }
@@ -192,6 +181,7 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
   for (const kind of ["structure", "modules"] as const) {
     it(`stopLayout() mid-transition recomputes a ${kind} tree's crowding where the nodes stopped`, async () => {
       const { net, host } = makeNet();
+      let frames: FrameStepper | undefined;
       try {
         await net.whenReady();
         const g = ring(SIDE * SIDE);
@@ -212,9 +202,10 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
         net.setTransform(t);
         expect(net.declutterStats?.glyphs, "precondition: the spread layout opens to every leaf").toBe(g.nodeCount);
 
+        frames = stepFrames();
         net.layout({ backend: "positions", positions: clumped, transition: 1000 });
         const crowd0 = lodCrowdingPasses;
-        await new Promise((r) => setTimeout(r, 650)); // well into the ease: the nodes crowd each other
+        for (let f = 0; f < 13; f++) frames.step(50); // well into the ease: the nodes crowd each other
         expect(lodCrowdingPasses - crowd0, "no crowding pass on a transition frame").toBe(0);
         net.stopLayout();
         expect(lodCrowdingPasses - crowd0, "one crowding pass where the nodes stopped").toBe(1);
@@ -228,6 +219,7 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
         expect(stopped).toBe(net.declutterStats?.glyphs);
         expect(stopped).toBeLessThan(g.nodeCount);
       } finally {
+        frames?.restore();
         net.destroy();
         host.remove();
       }

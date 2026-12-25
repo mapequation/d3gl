@@ -62,6 +62,9 @@ directions of the rings enclosing it, and the ring is an outer where the fill tu
   a wall-clock watchdog (`packages/d3gl/scripts/run-browser-tests.mjs`) turns any
   rare connect/teardown stall into a fast failure instead of an infinite hang. CI
   does not run the full browser suite (node only) — only the browser perf tier (`docs/agents/performance.md`).
+- **A test that counts, times or needs particular animation frames runs them by hand** (#362, #453), with
+  `queueFrames()` / `stepFrames()` of `network/__tests__/_frame-queue.ts`. How many frames a real loop paints, and
+  how far an ease has come after a sleep, depend on the machine's load.
 - **Failure screenshots are off** (`browser.screenshotFailures: false`, #480). The guards draw without
   waiting for the GPU, so under SwiftShader a heavy guard can have minutes of queued draws pending when an
   assertion fails, and a screenshot waits for all of them: a failing guard sat silent until the watchdog
