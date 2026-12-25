@@ -3,6 +3,7 @@ import { zoomTransform } from "d3-zoom";
 import { Network, type NetworkOptions } from "../network.js";
 import { buildGraph } from "../graph.js";
 import type { ViewTransform } from "../../core/index.js";
+import { queueFrames, type FrameQueue } from "./_frame-queue.js";
 
 /**
  * Network pan/zoom and node-drag input draw once per animation frame, on every backend (#367).
@@ -36,33 +37,17 @@ function makeHost(): HTMLElement {
   return el;
 }
 
-const queued = new Map<number, FrameRequestCallback>();
-let nextId = 0;
-let restore: (() => void) | null = null;
-/** Replace `requestAnimationFrame` with a queue that runs only on {@link flushFrames}. */
+let frames: FrameQueue | undefined;
+/** From here to the end of the test, frames run only on {@link flushFrames}. */
 function holdFrames(): void {
-  const raf = globalThis.requestAnimationFrame;
-  const caf = globalThis.cancelAnimationFrame;
-  globalThis.requestAnimationFrame = (cb) => {
-    queued.set(++nextId, cb);
-    return nextId;
-  };
-  globalThis.cancelAnimationFrame = (id) => void queued.delete(id);
-  restore = () => {
-    globalThis.requestAnimationFrame = raf;
-    globalThis.cancelAnimationFrame = caf;
-  };
+  frames = queueFrames();
 }
 function flushFrames(): void {
-  const due = [...queued.values()];
-  queued.clear();
-  const now = performance.now();
-  for (const cb of due) cb(now);
+  frames?.flush();
 }
 afterEach(() => {
-  restore?.();
-  restore = null;
-  queued.clear();
+  frames?.restore();
+  frames = undefined;
   for (const h of hosts) h.remove();
   hosts.length = 0;
 });

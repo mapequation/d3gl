@@ -655,9 +655,10 @@ const OFFSET_SIZES: NodeRadiusSpec = (_value, _index, g) => (g.nodeCount === 3 ?
 const ARROW = 4;
 
 interface PxCircle { x: number; y: number; r: number; outer: number; stroked: boolean; rgb: number[] }
-interface ExportGeometry { states: (PxCircle | undefined)[]; containers: PxCircle[]; starts: [number, number][]; texts: { text: string; x: number; y: number }[] }
+interface ExportGeometry { states: (PxCircle | undefined)[]; containers: PxCircle[]; outlines: [number, number][][]; texts: { text: string; x: number; y: number }[] }
 /** An export's geometry in canvas px, whatever group transform each element sits under: each state node's circle
- *  (by its colour), the stroked physical node circles, every path's first point, and every label. */
+ *  (by its colour), the stroked physical node circles, every path's points in order (a straight directed link's are
+ *  its outline's corners), and every label. */
 function exportGeometry(svg: string): ExportGeometry {
   const holder = document.createElement("div");
   holder.innerHTML = svg;
@@ -667,7 +668,7 @@ function exportGeometry(svg: string): ExportGeometry {
     const m = el.getCTM();
     return m ? [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f] : [NaN, NaN];
   };
-  const out: ExportGeometry = { states: [], containers: [], starts: [], texts: [] };
+  const out: ExportGeometry = { states: [], containers: [], outlines: [], texts: [] };
   for (const c of root?.querySelectorAll("circle") ?? []) {
     const num = (name: string): number => Number(c.getAttribute(name) ?? NaN);
     const [x, y] = toPx(c, num("cx"), num("cy"));
@@ -682,8 +683,8 @@ function exportGeometry(svg: string): ExportGeometry {
     }
   }
   for (const p of root?.querySelectorAll("path") ?? []) {
-    const m = /^M\s*([-\d.e]+)[ ,]\s*([-\d.e]+)/.exec(p.getAttribute("d") ?? "");
-    if (m) out.starts.push(toPx(p, Number(m[1]), Number(m[2])));
+    const points = (p.getAttribute("d") ?? "").matchAll(/([-\d.e]+)[ ,]\s*([-\d.e]+)/g);
+    out.outlines.push(Array.from(points, (m) => toPx(p, Number(m[1]), Number(m[2]))));
   }
   for (const t of root?.querySelectorAll("text") ?? []) {
     const [x, y] = toPx(t, Number(t.getAttribute("x")), Number(t.getAttribute("y")));
@@ -758,14 +759,20 @@ describe("the both view draws the same on WebGL, Canvas and SVG, state nodes off
             if (backend === "webgl") (offsets[s] ??= []).push(Math.hypot(c.x - px, c.y - py));
           }
           // Each link starts at its source's drawn centre, and its arrowhead's tip is on the target's rim, along the link.
+          // A directed link is one filled outline (traceArrowOutline): it starts and ends at the two corners of its tail,
+          // half the link's width to either side of the source's centre, and passes through the tip.
           for (let e = 0; e < graph.state.edgeCount; e++) {
             const a = geo.states[graph.state.source[e] ?? -1], b = geo.states[graph.state.target[e] ?? -1];
             if (!a || !b) continue;
             const len = Math.hypot(b.x - a.x, b.y - a.y);
             const tip: [number, number] = [b.x - ((b.x - a.x) / len) * b.r, b.y - ((b.y - a.y) / len) * b.r];
-            const startsAt = ([x, y]: [number, number]): boolean => geo.starts.some(([sx, sy]) => Math.hypot(sx - x, sy - y) < 0.05);
-            expect(startsAt([a.x, a.y]), `${at}: link ${e} does not start at its source state node`).toBe(true);
-            expect(startsAt(tip), `${at}: arrow ${e}'s tip is not on the target's rim at (${tip[0].toFixed(2)}, ${tip[1].toFixed(2)})`).toBe(true);
+            const link = geo.outlines.find((points) => {
+              const [x0, y0] = points[0] ?? [NaN, NaN], [x1, y1] = points[points.length - 1] ?? [NaN, NaN];
+              return Math.hypot((x0 + x1) / 2 - a.x, (y0 + y1) / 2 - a.y) < 0.05;
+            });
+            expect(link, `${at}: link ${e} does not start at its source state node`).toBeDefined();
+            const tipOff = Math.min(...(link ?? []).map(([x, y]) => Math.hypot(x - tip[0], y - tip[1])));
+            expect(tipOff, `${at}: arrow ${e}'s tip is not on the target's rim at (${tip[0].toFixed(2)}, ${tip[1].toFixed(2)})`).toBeLessThan(0.05);
           }
           // The live render (Canvas, WebGL): each state node's colour at its drawn centre.
           if (backend !== "svg") {

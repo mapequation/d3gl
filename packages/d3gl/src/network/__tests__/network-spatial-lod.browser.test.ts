@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import { network, type Network, type NetworkHit } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import type { HoverHit } from "../../map/base-engine.js";
-import { lodCrowdingPasses, lodStylePasses, mortonTopologyBuilds } from "../lod.js";
+import { buildMortonTopology, findMortonCell, leavesUnder, lodCrowdingPasses, lodStylePasses, mortonRootBox, mortonTopologyBuilds } from "../lod.js";
+import { queueFrames, type FrameQueue } from "./_frame-queue.js";
+import { StreamProbe } from "./_stream-probe.js";
 
 /**
  * `lod({ source: "spatial" })` (#343) through the engine: the worker rebuilds a Morton tree per streamed
@@ -44,11 +46,16 @@ function spread(n: number, seed = 3): Float32Array {
   return pos;
 }
 
-function makeNet(backend?: "canvas"): { net: Network; host: HTMLDivElement } {
+function makeHost(): HTMLDivElement {
   const host = document.createElement("div");
   host.style.width = "400px";
   host.style.height = "400px";
   document.body.appendChild(host);
+  return host;
+}
+
+function makeNet(backend?: "canvas"): { net: Network; host: HTMLDivElement } {
+  const host = makeHost();
   const net = network(host, backend ? { width: 400, height: 400, backend } : { width: 400, height: 400 });
   return { net, host };
 }
@@ -121,47 +128,56 @@ describe("lod({ source: 'spatial' }) (#343)", () => {
     host.remove();
   });
 
-  it("carries a selected aggregate over to the same cell while the worker rebuilds the tree", async () => {
-    const { net, host } = makeNet();
+  it("carries selected aggregates over to the same cells at every tree the worker rebuilds", async () => {
+    const host = makeHost();
+    const net = new StreamProbe(host, { width: 400, height: 400 });
     await net.whenReady();
-    const g = webLike(12000, 9);
-    net.interactive({ selectable: true, hover: true });
-    net.data(g).style({ sizeMode: "screen", nodeRadius: 3 }).lod({ source: "spatial", maxAggregateRadius: 18 }).layout({ backend: "worker", iterations: 300 });
-    // Wait for the first streamed tree, then select an aggregate while the layout still streams.
-    for (let i = 0; i < 200 && net.lodSource !== "worker"; i++) await new Promise((r) => setTimeout(r, 10));
-    expect(net.lodSource).toBe("worker");
-    let hit = findAggregate(net, host);
-    for (let i = 0; i < 20 && !hit; i++) {
-      await new Promise((r) => setTimeout(r, 20)); // the next streamed frame may frame it better
-      hit = findAggregate(net, host);
+    const n = 3000;
+    const g = webLike(n, 9);
+    net.interactive({ selectable: true });
+    // The tree each frame carries, rebuilt here from the frame's positions in the box the worker keeps across
+    // rebuilds. The promise is per rebuild: a selected aggregate becomes the node for its cell in the next tree,
+    // or is dropped when the cell emptied. Over a whole run it may move from cell to covering cell, any distance.
+    let tree: ReturnType<typeof buildMortonTopology> | null = null;
+    let selected: number[] = [];
+    const seen: { got: number[]; want: number[]; wrongMembers: number[]; renumbered: boolean }[] = [];
+    const frames = queueFrames(); // each tree is drawn as it lands, so the first one can be selected in
+    net.onStreamed = () => {
+      frames.flush();
+      const prev = tree;
+      const next = buildMortonTopology(g.positions, n, { box: mortonRootBox(g.positions, n, prev?.morton.box) });
+      tree = next;
+      if (!prev) {
+        // The first tree: select aggregates spread over all its depths, whatever the view shows of them.
+        const aggregates = Array.from({ length: next.size - n }, (_, o) => n + o).filter((a) => leavesUnder(next, a).length > 2);
+        selected = aggregates.filter((_, i) => i % Math.ceil(aggregates.length / 30) === 0);
+        net.select("nodes", selected);
+        return;
+      }
+      const { box, level, code } = prev.morton;
+      const carried = selected.map((a) => findMortonCell(next, box, level[a - n] ?? 0, code[a - n] ?? 0));
+      const hits = net.selection();
+      const got = hits.map((h) => Number(h.id)).sort((a, b) => a - b);
+      const want = [...new Set(carried)].filter((a) => a >= 0).sort((a, b) => a - b);
+      const wrongMembers = hits.filter((h) => String(h.members?.()) !== String(leavesUnder(next, Number(h.id)))).map((h) => Number(h.id));
+      seen.push({ got, want, wrongMembers, renumbered: carried.some((a, i) => a >= 0 && a !== selected[i]) });
+      selected = want;
+    };
+    try {
+      net.data(g).style({ sizeMode: "screen", nodeRadius: 3 }).lod({ source: "spatial", maxAggregateRadius: 18 }).layout({ backend: "worker", iterations: 80 });
+      await net.whenSettled();
+      expect(net.lodSource).toBe("worker");
+      seen.forEach(({ got, want, wrongMembers }, i) => {
+        expect(got, `selected after rebuild ${i + 1} of ${seen.length}`).toEqual(want);
+        expect(wrongMembers, `selected after rebuild ${i + 1} with members of another cell`).toEqual([]);
+      });
+      // Not vacuous: at least one rebuild gave a selected cell another id.
+      expect(seen.some((s) => s.renumbered), `a cell renumbered in ${seen.length} rebuilds`).toBe(true);
+    } finally {
+      frames.restore();
+      net.destroy();
+      host.remove();
     }
-    expect(hit).not.toBeNull();
-    if (!hit) return;
-    net.select("nodes", [hit.id]);
-    const before = net.selection()[0]!;
-    const members0 = before.members?.() ?? [];
-    expect(members0.length).toBeGreaterThan(2);
-    const c0 = centroid(g, members0);
-    let spanX = 0;
-    let spanY = 0;
-    for (const m of members0) {
-      spanX = Math.max(spanX, Math.abs(g.positions[2 * Number(m)]! - c0[0]));
-      spanY = Math.max(spanY, Math.abs(g.positions[2 * Number(m)]! - c0[1]));
-    }
-    await net.whenSettled();
-    const after = net.selection();
-    // The cell may have emptied as the layout moved nodes (then it is dropped); if kept, it is the same place.
-    if (after.length > 0) {
-      expect(after.length).toBe(1);
-      const d = after[0]!.datum as NetworkHit;
-      const members1 = after[0]!.members?.() ?? [];
-      expect(members1.length).toBe("count" in d ? d.count : -1);
-      const c1 = centroid(g, members1);
-      const tol = 4 * Math.max(spanX, spanY, 1);
-      expect(Math.hypot(c1[0] - c0[0], c1[1] - c0[1])).toBeLessThan(tol + 50);
-    }
-    net.destroy();
-    host.remove();
   });
 
   it("rebuilds on the main thread when positions change, remapping a selected aggregate to its cell", async () => {
@@ -244,18 +260,8 @@ describe("lod({ source: 'spatial' }) (#343)", () => {
   });
 
   it("a force drag refits the spatial tree per frame and rebuilds it once the nodes come to rest", async () => {
-    const realRaf = globalThis.requestAnimationFrame;
-    const realCaf = globalThis.cancelAnimationFrame;
-    const queue = new Map<number, FrameRequestCallback>();
-    let id = 0;
-    const step = (frames: number): void => {
-      for (let f = 0; f < frames; f++) {
-        const due = [...queue.values()];
-        queue.clear();
-        for (const cb of due) cb(performance.now());
-      }
-    };
     const { net, host } = makeNet();
+    let frames: FrameQueue | undefined;
     try {
       await net.whenReady();
       const n = 3000;
@@ -265,8 +271,7 @@ describe("lod({ source: 'spatial' }) (#343)", () => {
       net.setTransform({ k: 1, x: 200 - g.positions[0]!, y: 200 - g.positions[1]! });
       net.interactive({ draggable: true });
       expect(net.lodSource).toBe("spatial");
-      globalThis.requestAnimationFrame = (cb) => { queue.set(++id, cb); return id; };
-      globalThis.cancelAnimationFrame = (i) => void queue.delete(i);
+      frames = queueFrames();
       const r = host.getBoundingClientRect();
       const [x0, y0] = [200, 200];
       const ev = (type: string, x: number, y: number): boolean =>
@@ -277,21 +282,20 @@ describe("lod({ source: 'spatial' }) (#343)", () => {
       const styles0 = lodStylePasses;
       const crowd0 = lodCrowdingPasses;
       const before = [g.positions[4]!, g.positions[5]!];
-      step(20);
+      for (let f = 0; f < 20; f++) frames.flush();
       expect(g.positions[4] !== before[0] || g.positions[5] !== before[1], "the drag's reheat never ticked the layout").toBe(true);
       expect(mortonTopologyBuilds - builds0, "spatial trees built during the drag frames").toBe(0);
       expect(lodStylePasses - styles0, "style passes during the drag frames").toBe(0);
       expect(lodCrowdingPasses - crowd0, "crowding passes during the drag frames (#426)").toBe(0);
       // Release: the cool-down tail still only refits; its last frame rebuilds the tree once.
       ev("pointerup", x0 + 25, y0 + 15);
-      step(95);
-      expect(queue.size, "the force drag's rAF loop did not stop after its tail").toBe(0);
+      for (let f = 0; f < 95; f++) frames.flush();
+      expect(frames.pending(), "the force drag's rAF loop did not stop after its tail").toBe(0);
       expect(mortonTopologyBuilds - builds0, "one rebuild once the nodes came to rest").toBe(1);
       expect(lodStylePasses - styles0).toBe(1);
       expect(lodCrowdingPasses - crowd0, "one crowding pass with the rebuild").toBe(1);
     } finally {
-      globalThis.requestAnimationFrame = realRaf;
-      globalThis.cancelAnimationFrame = realCaf;
+      frames?.restore();
       net.destroy();
       host.remove();
     }

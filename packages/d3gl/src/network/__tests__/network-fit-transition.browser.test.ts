@@ -6,6 +6,7 @@ import type { ModuleNode } from "../modules.js";
 import type { ViewTransform } from "../../core/index.js";
 import { easeCubicInOut } from "../transition.js";
 import { layoutBox, layoutFitTransform } from "../fit.js";
+import { queueFrames, stepFrames, type FrameStepper } from "./_frame-queue.js";
 
 /**
  * `layout({ fit: true })` beyond streaming (#427), through the real engine and d3-zoom on a real host:
@@ -139,39 +140,6 @@ async function until(done: () => boolean, maxMs = 5000): Promise<void> {
   while (!done() && performance.now() - t0 < maxMs) await sleep(10);
 }
 
-/**
- * Frames stepped by hand on a virtual clock: `requestAnimationFrame` queues, {@link Stepper.step} advances
- * the clock by `ms` and runs the queued frames, so each transition frame's eased progress is known exactly
- * and every frame is seen, however fast the machine paints.
- */
-interface Stepper {
-  step(ms: number): void;
-  restore(): void;
-}
-function stepper(): Stepper {
-  const realRaf = globalThis.requestAnimationFrame;
-  const realCaf = globalThis.cancelAnimationFrame;
-  const queue = new Map<number, FrameRequestCallback>();
-  let id = 0;
-  globalThis.requestAnimationFrame = (cb) => (queue.set(++id, cb), id);
-  globalThis.cancelAnimationFrame = (i) => void queue.delete(i);
-  let clock = 0;
-  const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
-  return {
-    step(ms) {
-      clock += ms;
-      const due = [...queue.values()];
-      queue.clear();
-      for (const cb of due) cb(clock);
-    },
-    restore() {
-      now.mockRestore();
-      globalThis.requestAnimationFrame = realRaf;
-      globalThis.cancelAnimationFrame = realCaf;
-    },
-  };
-}
-
 interface Sample {
   positions: Float32Array;
   view: ViewTransform;
@@ -182,7 +150,7 @@ interface Sample {
  * target posts its result meanwhile; the transition itself runs on the virtual clock alone, so each of its
  * frames is stepped, and recorded, exactly once.
  */
-async function stepUntilSettled(net: ProbeNetwork, graph: NetworkGraph, frames: Stepper, ms: number, maxSteps = 4000): Promise<Sample[]> {
+async function stepUntilSettled(net: ProbeNetwork, graph: NetworkGraph, frames: FrameStepper, ms: number, maxSteps = 4000): Promise<Sample[]> {
   let settled = false;
   void net.whenSettled().then(() => void (settled = true));
   const samples: Sample[] = [];
@@ -255,7 +223,7 @@ describe("fit + transition: the camera eases along with the nodes (#427)", () =>
     const b = moved(a, 2, 300, -120); // twice the extent, elsewhere
     const D = 1000;
     const STEP = 50;
-    const frames = stepper();
+    const frames = stepFrames();
     try {
       net.layout({ backend: "positions", positions: b, transition: D, fit: true }); // starts at clock 0
       expect(net.camera).toEqual(start); // nothing jumps at the call
@@ -292,7 +260,7 @@ describe("fit + transition: the camera eases along with the nodes (#427)", () =>
     net.data(graph, { modules: pairs });
     const D = 800;
     const STEP = 50;
-    const frames = stepper();
+    const frames = stepFrames();
     try {
       net.layout({ backend: "worker", nested: { warm: true }, transition: D, fit: true });
       expect(net.camera).toEqual(start); // nothing jumps at the call
@@ -329,7 +297,7 @@ describe("fit + transition: the camera eases along with the nodes (#427)", () =>
     const { graph, pairs } = await reclusterFixture(net);
     const from = graph.positions.slice();
     net.data(graph, { modules: pairs });
-    const frames = stepper();
+    const frames = stepFrames();
     try {
       const start = net.camera;
       net.layout({ backend: "worker", nested: { warm: true }, fit: true });
@@ -454,7 +422,7 @@ describe("fit + transition: the destination follows the viewport and the glyph p
       const { graph, positions: a } = grid(400, 20, 10);
       net.data(graph).style({ nodeRadius: 3, sizeMode: change === "restyle" ? "world" : "screen" }).enableZoom([0.001, 100]);
       net.layout({ backend: "positions", positions: a, fit: true });
-      const frames = stepper();
+      const frames = stepFrames();
       try {
         const D = 1000;
         const b = moved(a, 2, 300, -120);
@@ -516,7 +484,7 @@ describe("fit + transition on Canvas and SVG: each frame's retained scene is cut
       net.labels({ labelOf: (i) => `n${i}` });
       net.layout({ backend: "positions", positions: a, fit: true });
       const start = net.camera;
-      const frames = stepper();
+      const frames = stepFrames();
       try {
         net.layout({ backend: "positions", positions: moved(a, 2.5, 200, -90), transition: 1000, fit: true });
         for (let i = 0; i < 9; i++) frames.step(50); // mid-ease
@@ -608,17 +576,8 @@ describe("a cold nested map frames its actual bounds, not the root disc (#427)",
     net.data(graph, { modules }).lod(false).style({ nodeRadius: 2, sizeMode: "screen" }).enableZoom([0.001, 100]);
     // Repaint every streamed depth frame as it arrives: a real frame loop coalesces depth frames the worker
     // posts faster than it paints (all of them, on a loaded machine), which would leave nothing to compare.
-    const realRaf = globalThis.requestAnimationFrame;
-    const realCaf = globalThis.cancelAnimationFrame;
-    const queue = new Map<number, FrameRequestCallback>();
-    let id = 0;
-    globalThis.requestAnimationFrame = (cb) => (queue.set(++id, cb), id);
-    globalThis.cancelAnimationFrame = (i) => void queue.delete(i);
-    net.flushFrames = () => {
-      const due = [...queue.values()];
-      queue.clear();
-      for (const cb of due) cb(performance.now());
-    };
+    const frames = queueFrames();
+    net.flushFrames = () => frames.flush();
     try {
       const framed = net.framings.length;
       net.layout({ backend: "worker", nested: true, fit: true });
@@ -639,8 +598,7 @@ describe("a cold nested map frames its actual bounds, not the root disc (#427)",
       // The root disc it used to keep framed this map at under two thirds of the fit's fill.
       expect(framingOf(graph.positions, rootDisc).fill).toBeLessThan(0.7);
     } finally {
-      globalThis.requestAnimationFrame = realRaf;
-      globalThis.cancelAnimationFrame = realCaf;
+      frames.restore();
       net.destroy();
     }
   });

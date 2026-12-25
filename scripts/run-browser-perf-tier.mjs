@@ -41,9 +41,10 @@
 //   node scripts/run-browser-perf-tier.mjs --plan              # shard → files; `shards=` and `solo=` <json> on stdout
 //   PERF_BUDGET_SCALE=4 PERF_BROWSER_N=100000 node scripts/run-browser-perf-tier.mjs --shard=<name>  # a CI job
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, globSync, readdirSync, statSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PERF_GUARDS } from "../packages/d3gl/scripts/perf-guards.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const FILE_BUDGET_MS = Number(process.env.PERF_BROWSER_FILE_BUDGET_MS) || 300_000;
@@ -54,10 +55,6 @@ const SCALE = process.env.PERF_BUDGET_SCALE ?? "1";
 // software GL would spend the whole per-file budget on geometry upload. Unset ⇒ each guard's
 // locally-calibrated default, i.e. the pre-#262 behaviour.
 const BROWSER_N = process.env.PERF_BROWSER_N ?? "";
-
-// The browser perf-guard naming convention: `<name>-perf.browser.test.ts(x)` or a
-// bare `perf.browser.test.ts(x)`.
-const PERF_FILE_RE = /(^|-)perf\.browser\.test\.tsx?$/;
 
 /**
  * The CI shards, by kind (#460). First match wins, so order matters: "nested" comes before
@@ -101,18 +98,6 @@ const SHARDS = [
 /** The shard a guard runs in: the first whose pattern matches it, or undefined. */
 const shardOf = (rel) => SHARDS.find((s) => s.match.test(`/${rel.split("\\").join("/")}`));
 
-/** Recursively collect browser perf-guard files (node benches run in their own tier). */
-function perfFiles(dir) {
-  const out = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === "node_modules" || e.name.startsWith(".")) continue;
-    const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...perfFiles(p));
-    else if (PERF_FILE_RE.test(e.name)) out.push(p);
-  }
-  return out;
-}
-
 /** All packages/<pkg> dirs that have a src/. */
 function packageDirs() {
   const pkgs = join(root, "packages");
@@ -124,7 +109,8 @@ function packageDirs() {
 // ---- discover: package dir → its perf-guard browser files ---------------------------
 const guards = [];
 for (const pkgDir of packageDirs()) {
-  for (const file of perfFiles(join(pkgDir, "src"))) guards.push({ pkgDir, file });
+  const src = join(pkgDir, "src");
+  for (const file of globSync(PERF_GUARDS, { cwd: src })) guards.push({ pkgDir, file: join(src, file) });
 }
 guards.sort((a, b) => a.file.localeCompare(b.file));
 

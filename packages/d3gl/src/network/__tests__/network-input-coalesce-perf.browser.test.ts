@@ -6,6 +6,7 @@ import type { ModuleNode } from "../modules.js";
 import type { ViewTransform } from "../../core/index.js";
 import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
 import { perfHost } from "../../__tests__/engine-sweep.js";
+import { queueFrames, type FrameQueue } from "./_frame-queue.js";
 
 // Count LOD frontier passes. `cut` is the engine's one call site per frontier: the lane's select runs
 // `computeFrontier`, which cuts once and then declutters and gathers the super-edges of that cut. The
@@ -142,16 +143,6 @@ function fixture(n: number): { graph: ReturnType<typeof buildGraph>; positions: 
   return { graph: buildGraph({ nodeCount: n, source, target, directed: false }), positions, modules };
 }
 
-/** The frame queue standing in for `requestAnimationFrame` while the fixture runs. */
-const frames = new Map<number, FrameRequestCallback>();
-let frameId = 0;
-function flush(): void {
-  const due = [...frames.values()];
-  frames.clear();
-  const now = performance.now();
-  for (const cb of due) cb(now);
-}
-
 /** One burst: what ran inside the input handlers, and what the one frame after it ran. */
 interface Burst {
   handlerMs: number;
@@ -184,17 +175,12 @@ async function until(done: () => boolean, maxMs = 5000): Promise<void> {
 }
 
 beforeAll(async () => {
-  const realRaf = globalThis.requestAnimationFrame;
-  const realCaf = globalThis.cancelAnimationFrame;
+  let frames: FrameQueue | undefined;
   const host = perfHost(W, H);
   const net = new Probe(host, { width: W, height: H, backend: "webgl" });
   try {
     await net.whenReady();
-    globalThis.requestAnimationFrame = (cb) => {
-      frames.set(++frameId, cb);
-      return frameId;
-    };
-    globalThis.cancelAnimationFrame = (id) => void frames.delete(id);
+    const { flush } = (frames = queueFrames());
     const { graph, positions, modules } = fixture(N);
     edges = graph.edgeCount;
     net.data(graph).style({ nodeRadius: 3, sizeMode: "screen" }).layout({ backend: "positions", positions });
@@ -325,8 +311,7 @@ beforeAll(async () => {
   } finally {
     net.destroy();
     host.remove();
-    globalThis.requestAnimationFrame = realRaf;
-    globalThis.cancelAnimationFrame = realCaf;
+    frames?.restore();
   }
 }, SETUP_MS);
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The browser half of the weekly luma.gl check (.github/workflows/luma-latest.yml, #598).
 #
-# With the newest luma.gl installed, run the browser suite (perf guards excluded), then keep only the
-# files that fail because of luma.gl:
+# With the newest luma.gl installed, run the browser suite (it leaves out the perf guards), then keep only
+# the files that fail because of luma.gl:
 #   1. rerun each failing file alone on the newest luma.gl, which drops failures from load;
 #   2. reinstall the luma.gl in the lockfile and run what still fails, which drops failures that are
 #      already on main (an open test issue, say).
@@ -16,10 +16,9 @@ out=$1
 shift
 : > "$out"
 pkg="$PWD/packages/d3gl"
-exclude='**/{*-,}perf.browser.test.{ts,tsx}'
 json=$(mktemp)
 
-browser() { pnpm --filter @mapequation/d3gl test:browser --exclude "$exclude" "$@"; }
+browser() { pnpm --filter @mapequation/d3gl test:browser "$@"; }
 
 browser --reporter=default --reporter=json --outputFile.json="$json" "$@"
 if [ ! -s "$json" ]; then

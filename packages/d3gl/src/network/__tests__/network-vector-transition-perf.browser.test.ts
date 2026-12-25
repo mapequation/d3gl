@@ -4,6 +4,7 @@ import { buildGraph, type NetworkGraph } from "../graph.js";
 import type { ViewTransform } from "../../core/index.js";
 import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
 import { perfHost } from "../../__tests__/engine-sweep.js";
+import { stepFrames } from "./_frame-queue.js";
 
 // Count the retained Scene's glyph emits: every rebuild of the network Scene emits its nodes once, through
 // `emitNodes` (LOD off) or `traceFrontierGlyphs` (the LOD frontier) — network-vector-zoom-perf's probe.
@@ -108,38 +109,6 @@ class VectorProbe extends Network {
   }
 }
 
-/**
- * Frames stepped by hand on a virtual clock: `requestAnimationFrame` queues, {@link Stepper.step} advances
- * the clock by `ms` and runs the queued frames, so each transition frame lands at a known progress.
- */
-interface Stepper {
-  step(ms: number): void;
-  restore(): void;
-}
-function stepper(): Stepper {
-  const realRaf = globalThis.requestAnimationFrame;
-  const realCaf = globalThis.cancelAnimationFrame;
-  const queue = new Map<number, FrameRequestCallback>();
-  let id = 0;
-  globalThis.requestAnimationFrame = (cb) => (queue.set(++id, cb), id);
-  globalThis.cancelAnimationFrame = (i) => void queue.delete(i);
-  let clock = 0;
-  const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
-  return {
-    step(ms) {
-      clock += ms;
-      const due = [...queue.values()];
-      queue.clear();
-      for (const cb of due) cb(clock);
-    },
-    restore() {
-      now.mockRestore();
-      globalThis.requestAnimationFrame = realRaf;
-      globalThis.cancelAnimationFrame = realCaf;
-    },
-  };
-}
-
 /** A binary-tree graph on a square grid (network-sweep-perf's fixture): a real hierarchy for LOD. */
 function fixture(n: number): { graph: NetworkGraph; positions: Float32Array } {
   const cols = Math.max(1, Math.round(Math.sqrt(n)));
@@ -199,7 +168,7 @@ beforeAll(async () => {
     /** `FRAMES` frames of a `duration` ms transition to `wide`, fit on or off, from the same framed view. */
     const transition = (fit: boolean, duration: number): Phase => {
       net.layout({ backend: "positions", positions, fit: true });
-      const frames = stepper();
+      const frames = stepFrames();
       try {
         net.layout({ backend: "positions", positions: wide, transition: duration, fit });
         const dt = MOVING_MS / (FRAMES + 2); // mid-ease throughout the moving transition

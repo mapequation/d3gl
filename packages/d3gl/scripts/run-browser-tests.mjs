@@ -17,9 +17,10 @@
 // Budget can be overridden:
 //   D3GL_BROWSER_TEST_TIMEOUT=300000 pnpm test:browser   (env, milliseconds)
 //   pnpm test:browser --watchdog-timeout=300000          (flag, milliseconds)
-// Any other args are forwarded to vitest unchanged.
+// Any other args are forwarded to vitest. The perf guards run only when one is given by its path (perf-guards.mjs).
 
 import { spawn } from "node:child_process";
+import { suiteArgs } from "./perf-guards.mjs";
 
 const DEFAULT_TIMEOUT_MS = 180_000; // healthy full run is ~25s; this is generous headroom.
 const KILL_GRACE_MS = 5_000; // SIGTERM -> SIGKILL escalation window.
@@ -32,7 +33,7 @@ for (const arg of process.argv.slice(2)) {
   else forwarded.push(arg);
 }
 
-const vitestArgs = ["vitest", "run", "--config", "vitest.config.ts", ...forwarded];
+const vitestArgs = ["vitest", "run", "--config", "vitest.config.ts", ...suiteArgs(forwarded)];
 
 // detached:true puts the child in its own process group so we can signal the
 // whole tree (Chromium is a grandchild) with a single negative-PID kill.

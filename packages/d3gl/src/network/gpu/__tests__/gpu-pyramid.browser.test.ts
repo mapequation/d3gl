@@ -6,17 +6,18 @@
  *   root.mass == count           (unit mass ⇒ node count)
  *   root COM (Σx/mass, Σy/mass) ≈ centroid of the seed positions.
  *
- * Step B — BH traversal correctness + perf:
+ * Step B — BH traversal correctness + work:
  *   - per-node repulsion force from the pyramid pass agrees with the exact
  *     all-pairs pass within a tolerance (θ≈0.5) on a 2000-node graph;
- *   - the pyramid path is ≥3× faster than all-pairs at a SwiftShader-feasible N
- *     (RELATIVE speedup — absolute frame budgets are validated on real GPU in
- *     Task 7, not this software-GL test).
+ *   - the terms the shader sums per node grow like log N on the pyramid path and
+ *     like N on the all-pairs path (counted, not timed: the wall-clock ratio is in
+ *     gpu-pyramid-perf.browser.test.ts, in the serial perf tier).
  */
 
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import type { Device, Texture } from "@luma.gl/core";
 import { makeTestDevice } from "./_device.js";
+import { makePrng, makeRandomGraph } from "./_random-graph.js";
 import { GridPyramid, chooseGrid } from "../passes/grid-pyramid.js";
 import { SegmentedReduce } from "../passes/segmented-reduce.js";
 import { SegmentTable } from "../segment-table.js";
@@ -149,15 +150,6 @@ function readLevel(device: Device, pyramid: GridPyramid, level: number): { data:
   return { data, width: lvl.width, height: lvl.height };
 }
 
-/** Minimal seeded LCG PRNG — self-contained, no deps. */
-function makePrng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = Math.imul(1664525, s) + 1013904223;
-    return (s >>> 0) / 0x100000000;
-  };
-}
-
 describe("GPU grid pyramid — build correctness (Step A)", () => {
   let device: Device;
   beforeAll(async () => { device = await makeTestDevice(); });
@@ -230,29 +222,53 @@ describe("GPU grid pyramid — build correctness (Step A)", () => {
 });
 
 /**
- * Build a graph of `count` nodes with random positions in a `spread`-wide box and
- * a sparse random edge set (edges don't affect repulsion — attraction is 0 in the
- * force tests below — but a valid CSR needs some structure).
+ * The repulsion shader with its force output replaced by the terms the slot summed: pyramid cells read by the
+ * traversal, or nodes read by the exact loop. Every variant's source holds both paths, so a renamed anchor
+ * throws here instead of leaving a path uncounted.
  */
-function makeRandomGraph(count: number, spread: number, seed: number): LayoutGraph {
-  const rng = makePrng(seed);
-  const src: number[] = [];
-  const tgt: number[] = [];
-  // ~1 edge per node so buildGraph/CSR is exercised; edges are irrelevant to
-  // the repulsion-only comparison.
-  for (let i = 0; i < count; i++) {
-    src.push(i);
-    tgt.push(Math.floor(rng() * count));
+function countingRepulsion(source: string): string {
+  const edits: readonly (readonly [string, string])[] = [
+    ["layout(location = 0) out vec2 o_force;", "layout(location = 0) out vec2 o_force;\nfloat g_terms = 0.0;"],
+    ["vec4 fetchCell(int level, int cx, int cy) {", "vec4 fetchCell(int level, int cx, int cy) {\n  g_terms += 1.0;"],
+    ["vec2 pj = texelFetch(u_pos, tj, 0).xy;", "vec2 pj = texelFetch(u_pos, tj, 0).xy;\n    g_terms += 1.0;"],
+    ["void main() {", "void repel() {"],
+  ];
+  let out = source;
+  for (const [from, to] of edits) {
+    if (out.split(from).length !== 2) throw new Error(`countingRepulsion: expected "${from}" once in the repulsion shader`);
+    out = out.replace(from, to);
   }
-  const g = buildGraph({ nodeCount: count, source: src, target: tgt });
-  for (let i = 0; i < count; i++) {
-    g.positions[i * 2] = (rng() - 0.5) * spread;
-    g.positions[i * 2 + 1] = (rng() - 0.5) * spread;
-  }
-  return g;
+  return `${out}\nvoid main() { repel(); o_force = vec2(g_terms, 0.0); }\n`;
 }
 
-describe("GPU Barnes-Hut pyramid repulsion — traversal correctness + perf (Step B)", () => {
+/**
+ * Mean terms per node in one repulsion pass over `count` random nodes, run by the solver itself. Uses a device
+ * of its own: programs are cached per device, and a counting one must not reach another test.
+ */
+async function repulsionWork(count: number, mode: "allpairs" | "pyramid"): Promise<number> {
+  const proto = WebGL2RenderingContext.prototype;
+  const shaderSource = proto.shaderSource;
+  let counted = 0;
+  const spy = vi.spyOn(proto, "shaderSource").mockImplementation(function (this: WebGL2RenderingContext, shader, source) {
+    const repulsion = source.includes("vec2 exactRepulsion(");
+    if (repulsion) counted++;
+    shaderSource.call(this, shader, repulsion ? countingRepulsion(source) : source);
+  });
+  try {
+    const device = await makeTestDevice();
+    // A small box and step keep the displacement exact to a fraction of a term, and below the step clamp.
+    const terms = repulsionForces(device, makeRandomGraph(count, 100, 0xfeedface), 200, 0.7, mode, 1e-4);
+    device.destroy();
+    if (counted === 0) throw new Error("repulsionWork: the repulsion shader was not compiled");
+    let sum = 0;
+    for (let i = 0; i < terms.length; i += 2) sum += terms[i] ?? 0;
+    return sum / count;
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+describe("GPU Barnes-Hut pyramid repulsion — traversal correctness + work (Step B)", () => {
   let device: Device;
   beforeAll(async () => { device = await makeTestDevice(); });
 
@@ -316,56 +332,18 @@ describe("GPU Barnes-Hut pyramid repulsion — traversal correctness + perf (Ste
     expect(relL2).toBeLessThan(0.35);
   });
 
-  it("pyramid repulsion is ≥3× faster than all-pairs at a SwiftShader-feasible N", () => {
-    // NOTE: browser tests run in headless Chromium on SwiftShader (software GL).
-    // Absolute frame budgets ("1M under N ms") are NOT meaningful here and 1M is
-    // too slow to run; real-GPU 1M frame-budget validation is done MANUALLY on
-    // real hardware in Task 7 (the website example). This test asserts the
-    // RELATIVE O(n²)→O(n log n) crossover at a feasible N with a generous margin.
-    //
-    // Robustness: SwiftShader wall-clock is noisy and this suite shares one page,
-    // so a SINGLE timing sample can catch all-pairs in an unusually fast window
-    // (observed once: a lone sample gave 0.98× while isolated runs gave ~6×). We
-    // therefore take the MINIMUM over several repeats per mode — the min reflects
-    // the true compute cost with the least transient interference, the right
-    // statistic for a lower-bound speedup claim — and interleave the two modes so
-    // both see similar accumulated device state.
-    const count = 16000; // feasible for SwiftShader; O(n²) all-pairs = 256M terms/tick
-    const ticks = 3;
-    const repeats = 3;
-    const g = makeRandomGraph(count, 4000, 0xfeedface);
-    const params = { repulsion: 200, attraction: 0.05, centering: 0.2, alpha: 0.05, theta: 0.7 };
-    const out = new Float32Array(count * 2);
-
-    const time = (mode: "allpairs" | "pyramid"): number => {
-      const gg: LayoutGraph = {
-        nodeCount: g.nodeCount,
-        edgeCount: g.edgeCount,
-        source: g.source,
-        target: g.target,
-        positions: g.positions.slice(),
-      };
-      const layout = new GpuForceLayout(device, gg, params, { repulsionMode: mode });
-      // Warm-up tick (shader compile / first-use costs) excluded from timing.
-      layout.runFrame(1);
-      const t0 = performance.now();
-      layout.runFrame(ticks);
-      // Force GPU completion before stopping the clock (readback is a sync fence).
-      layout.readPositions(out);
-      const dt = performance.now() - t0;
-      layout.destroy();
-      return dt;
-    };
-
-    let tAll = Infinity, tBH = Infinity;
-    for (let r = 0; r < repeats; r++) {
-      tAll = Math.min(tAll, time("allpairs"));
-      tBH = Math.min(tBH, time("pyramid"));
-    }
-    const speedup = tAll / tBH;
-    console.log(`  N=${count} ${ticks} ticks (best of ${repeats}): allpairs=${tAll.toFixed(1)}ms pyramid=${tBH.toFixed(1)}ms speedup=${speedup.toFixed(2)}×`);
-
-    expect(speedup).toBeGreaterThanOrEqual(3);
+  it("a node sums O(log N) pyramid cells, where all-pairs sums N − 1 nodes", async () => {
+    const small = 2000;
+    const large = 4 * small; // G doubles (64 → 128): one more pyramid level
+    const pyramid = [await repulsionWork(small, "pyramid"), await repulsionWork(large, "pyramid")] as const;
+    const exact = [await repulsionWork(small, "allpairs"), await repulsionWork(large, "allpairs")] as const;
+    console.log(`  terms per node at N=${small}, ${large}: pyramid=${pyramid.map((w) => w.toFixed(1)).join(", ")} allpairs=${exact.map((w) => w.toFixed(1)).join(", ")}`);
+    // The control: the counter reads the exact loop's own count.
+    expect(exact[0]).toBeCloseTo(small - 1, 0);
+    expect(exact[1]).toBeCloseTo(large - 1, 0);
+    // 4× the nodes is 4× the terms per node in an O(N²) tick, and a constant more in an O(N log N) one.
+    expect(pyramid[1] / pyramid[0], "growth of the terms per node at 4× the nodes").toBeLessThan(2);
+    expect(pyramid[1]).toBeLessThan(exact[1] / 10);
   });
 
   it("pyramid ticking allocates no framebuffers or textures (all pre-created in the constructor)", () => {

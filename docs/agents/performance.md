@@ -110,7 +110,9 @@ re-run the file alone and check the load (`uptime`).
   guard headless (SwiftShader software GL on CI runners), one watchdogged process
   per file. Discovery is **pattern-driven**: a file named `*-perf.browser.test.ts`
   (or bare `perf.browser.test.ts`) under `packages/*/src` is enrolled automatically —
-  name new browser perf guards accordingly. **CI runs it sharded by kind** (#460): the `SHARDS`
+  name new browser perf guards accordingly. `test:browser` leaves the guards out of a run of the whole suite or
+  of a directory, whose files run beside each other; give a guard's own path to run it
+  (`packages/d3gl/scripts/perf-guards.mjs`). **CI runs it sharded by kind** (#460): the `SHARDS`
   table in that script (`nested`, `gpu-layout`, `transitions`, `engines`) gives each guard to the
   first shard whose pattern matches its path, one job runs each shard with its own 30-minute
   timeout, and the aggregate `perf-browser` check passes only when every shard does. A shard marked

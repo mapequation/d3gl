@@ -3,6 +3,7 @@
   // ES2022 for what Node 22 and Chromium provide (Array.prototype.at). Run: pnpm --filter @mapequation/d3gl typecheck:test
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "allowJs": true, // a test of scripts/*.mjs takes its types from the script's JSDoc
     "types": ["geojson", "node"],
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },

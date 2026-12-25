@@ -6,6 +6,7 @@ import { WebGLBackend } from "../../webgl/webgl-backend.js";
 import type { InstancedLayer, InstancedHighlight } from "../../core/backend.js";
 import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
 import { GlBufferSpy, perfHost, sweepFrames, zoomSteps, type GlBufferUsage } from "../../__tests__/engine-sweep.js";
+import { queueFrames } from "./_frame-queue.js";
 
 /**
  * Per-interaction guard for the state-network **physical-view pie** highlight (#175).
@@ -357,21 +358,7 @@ beforeAll(async () => {
     // folds it in and re-emits the lane (#367). `requestAnimationFrame` is replaced by a queue for this
     // leg, so each move is one frame, flushed and timed alone (as network-force-drag-perf does).
     {
-      const realRaf = globalThis.requestAnimationFrame;
-      const realCaf = globalThis.cancelAnimationFrame;
-      const queued = new Map<number, FrameRequestCallback>();
-      let frameId = 0;
-      const flush = (): void => {
-        const due = [...queued.values()];
-        queued.clear();
-        const now = performance.now();
-        for (const cb of due) cb(now);
-      };
-      globalThis.requestAnimationFrame = (cb) => {
-        queued.set(++frameId, cb);
-        return frameId;
-      };
-      globalThis.cancelAnimationFrame = (id) => void queued.delete(id);
+      const { flush, restore } = queueFrames();
       const grabbed = pieAt(12, 2);
       const times: number[] = [];
       let flags: Uint8Array | undefined;
@@ -399,8 +386,7 @@ beforeAll(async () => {
         ev("pointerup", gx + 4 * DRAG_MOVES, gy + 3 * DRAG_MOVES);
         for (let f = 0; f < 10; f++) flush();
       } finally {
-        globalThis.requestAnimationFrame = realRaf;
-        globalThis.cancelAnimationFrame = realCaf;
+        restore();
       }
       const refs = new Set(lane.pieEmitSelected);
       dragOff = {

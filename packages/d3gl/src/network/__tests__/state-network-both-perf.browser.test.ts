@@ -8,6 +8,7 @@ import { offsetColumnStats } from "../../webgl/instanced.js";
 import type { InstancedLayer, InstancedHighlight, InstancedCirclesData } from "../../core/backend.js";
 import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
 import { GlBufferSpy, perfHost, sweepFrames, zoomSteps, type GlBufferUsage } from "../../__tests__/engine-sweep.js";
+import { queueFrames, type FrameQueue } from "./_frame-queue.js";
 
 /**
  * Per-interaction guard for the state network's **both view** (#494, #315): containers that hover, select
@@ -277,8 +278,7 @@ const median = (xs: number[]): number => {
 beforeAll(async () => {
   const gl = new GlBufferSpy();
   const lane = new LaneCallSpy();
-  const realRaf = globalThis.requestAnimationFrame;
-  const realCaf = globalThis.cancelAnimationFrame;
+  let frames: FrameQueue | undefined;
   try {
     const fx = fixture(N);
     stateCount = fx.graph.state.nodeCount;
@@ -397,19 +397,7 @@ beforeAll(async () => {
     }
 
     // Engine frames by hand for the drag and the stream: one queued animation frame per move / per frame.
-    const queued = new Map<number, FrameRequestCallback>();
-    let frameId = 0;
-    const flush = (): void => {
-      const due = [...queued.values()];
-      queued.clear();
-      const now = performance.now();
-      for (const cb of due) cb(now);
-    };
-    globalThis.requestAnimationFrame = (cb) => {
-      queued.set(++frameId, cb);
-      return frameId;
-    };
-    globalThis.cancelAnimationFrame = (id) => void queued.delete(id);
+    const { flush } = (frames = queueFrames());
 
     {
       const grabbed = targetIds[50]!;
@@ -755,13 +743,10 @@ beforeAll(async () => {
       plainDrag = { off, lod: plainLeg() };
       net.lod(false);
     }
-    globalThis.requestAnimationFrame = realRaf;
-    globalThis.cancelAnimationFrame = realCaf;
     // The ≈1M leg below runs on this engine: never a second WebGL engine after a large one (#287).
     shared = { net, h };
   } finally {
-    globalThis.requestAnimationFrame = realRaf;
-    globalThis.cancelAnimationFrame = realCaf;
+    frames?.restore();
     lane.restore();
     gl.restore();
   }
@@ -991,8 +976,7 @@ describe(`state-network both view, screen mode — zoom frames at ≈1M state no
     const gl = new GlBufferSpy();
     const lane = new LaneCallSpy();
     const stub = new GlDrawStub();
-    const realRaf = globalThis.requestAnimationFrame;
-    const realCaf = globalThis.cancelAnimationFrame;
+    let frames: FrameQueue | undefined;
     try {
       const fx = fixture(BIG_N, BIG_COLS);
       let colorCalls = 0;
@@ -1047,18 +1031,7 @@ describe(`state-network both view, screen mode — zoom frames at ≈1M state no
 
       // Streamed layout frames (one engine frame each, by hand): the anchors are copied, the style is not re-resolved,
       // and the offset columns are neither rebuilt nor re-uploaded.
-      const queued = new Map<number, FrameRequestCallback>();
-      let frameId = 0;
-      globalThis.requestAnimationFrame = (cb) => {
-        queued.set(++frameId, cb);
-        return frameId;
-      };
-      globalThis.cancelAnimationFrame = (id) => void queued.delete(id);
-      const flush = (): void => {
-        const due = [...queued.values()];
-        queued.clear();
-        for (const cb of due) cb(performance.now());
-      };
+      const { flush } = (frames = queueFrames());
       flush();
       lane.reset();
       const c0 = colorCalls;
@@ -1091,8 +1064,7 @@ describe(`state-network both view, screen mode — zoom frames at ≈1M state no
         medianMs: median(times),
       };
     } finally {
-      globalThis.requestAnimationFrame = realRaf;
-      globalThis.cancelAnimationFrame = realCaf;
+      frames?.restore();
       stub.restore();
       lane.restore();
       gl.restore();
