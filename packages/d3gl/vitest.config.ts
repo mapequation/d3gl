@@ -1,4 +1,4 @@
-import { configDefaults, defineConfig } from "vitest/config";
+import { defineConfig } from "vitest/config";
 import { playwright } from "@vitest/browser-playwright";
 
 // Browser-mode suites for the GPU / DOM / React modules. The CPU modules test
@@ -18,8 +18,11 @@ const realGpuArgs = ["--enable-gpu", "--ignore-gpu-blocklist", ...(process.platf
 
 // A test that needs `SharedArrayBuffer` (the layout worker's shared-memory transport) needs a cross-origin
 // isolated page (#298). Name it `*-isolated.browser.test.ts` and the `isolated` project below serves it on one;
-// every other file keeps an ordinary page, where the worker copies positions into its messages.
+// every other file keeps an ordinary page, where the worker copies positions into its messages. The includes
+// split the files: a project with an `exclude` of its own ignores `--exclude` on the command line, which
+// `scripts/luma-latest-browser.sh` leaves the perf guards out with.
 const ISOLATED = "src/**/*-isolated.browser.test.{ts,tsx}";
+const ORDINARY = "src/**/!(*-isolated).browser.test.{ts,tsx}";
 
 export default defineConfig({
   oxc: { transform: { react: {} } },
@@ -41,7 +44,7 @@ export default defineConfig({
     projects: [
       {
         extends: true,
-        test: { name: "ordinary", include: ["src/**/*.browser.test.{ts,tsx}"], exclude: [...configDefaults.exclude, ISOLATED] },
+        test: { name: "ordinary", include: [ORDINARY] },
       },
       {
         extends: true,
