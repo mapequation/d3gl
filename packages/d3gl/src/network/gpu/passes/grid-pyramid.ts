@@ -2,7 +2,7 @@ import type { Device, Texture, Framebuffer } from "@luma.gl/core";
 import type { Model } from "@luma.gl/engine";
 import { SLOT_TEXEL_GLSL } from "../textures.js";
 import { FLAT_TILE_MIN_SIDE, tileSide, type PyramidLevel, type PyramidTexture, type TileAtlas } from "../segments.js";
-import { SEGMENT_OF_GLSL, segmentDefines, type SegmentTable } from "../segment-table.js";
+import { SEGMENT_OF_GLSL, segmentDefines, slotSegBinding, type SolverSegments } from "../segment-table.js";
 import { ADDITIVE_BLEND, beginPass, fullScreenProgram, layoutModel, NO_BLEND, type PassTarget, type PassUniforms } from "./fullscreen.js";
 import type { LayoutProgram } from "../programs.js";
 
@@ -245,10 +245,6 @@ export interface PyramidBuildInput {
   width: number;
   /** Number of real slots. */
   count: number;
-  /** The segment table: `info` places each slot's tile, `box` (this tick's range query) sizes its grid. */
-  segments: SegmentTable;
-  /** Segment id per slot (`r32uint`, slot atlas) — only when there is more than one segment. */
-  slotSeg: Texture | null;
   /**
    * A multilevel seed level's tile side (#353): its single segment's tile sits at (0, 0) with this side (a
    * power of two, at most the atlas's), so the build clears and writes only that corner of L0 and reduces
@@ -320,12 +316,13 @@ export class GridPyramid {
   private readonly unit: Texture | null;
 
   /**
+   * @param segments the table's `info` places each slot's tile, its `box` (each tick's range query) sizes the grid.
    * @param atlas the segments' tile atlas (`packTiles`); it must have at least one tile.
-   * @param singleSegment S = 1 (the flat layout): the segment id is the constant 0, no `slotSeg`.
    * @param opts `multilevel`: compile the scatter for a multilevel seed's mass-weighted levels (#353).
    */
-  constructor(device: Device, atlas: TileAtlas, singleSegment: boolean, opts: GridPyramidOptions = {}) {
+  constructor(device: Device, segments: SolverSegments, atlas: TileAtlas, opts: GridPyramidOptions = {}) {
     if (atlas.levels.length === 0) throw new Error("GridPyramid: the atlas has no tiles");
+    const { table, singleSegment } = segments;
     this.device = device;
     this.atlas = atlas;
     this.singleSegment = singleSegment;
@@ -367,12 +364,13 @@ export class GridPyramid {
       u_width: 1,
       u_atlas: new Float32Array([atlas.width, atlas.height]),
       u_pad: this.pad,
-      u_tableWidth: 1,
+      u_tableWidth: table.width,
       ...(this.unit ? { u_massive: 0 } : {}),
     };
     const programs = gridPyramidPrograms(singleSegment, this.unit !== null);
     // One point per slot: vertexCount is overridden per build.
     this.scatterModel = layoutModel(device, programs.scatter, this.scatterUniforms, ADDITIVE_BLEND, { topology: "point-list", vertexCount: 1 });
+    this.scatterModel.setBindings({ u_segBox: table.box, u_segInfo: table.info, ...slotSegBinding(segments) });
 
     // No blend: each reduce output texel is written exactly once.
     this.reduceUniforms = { u_srcX: 0, u_srcY: 0, u_dstX: 0, u_dstY: 0 };
@@ -396,8 +394,7 @@ export class GridPyramid {
    * see its results, and the caller's work item submits once (#402).
    */
   build(input: PyramidBuildInput): void {
-    const { posTex, width, count, segments, slotSeg, grid } = input;
-    if (!this.singleSegment && !slotSeg) throw new Error("GridPyramid: a many-segment build needs the slot → segment texture");
+    const { posTex, width, count, grid } = input;
     if (grid !== undefined && (!this.singleSegment || grid > (this.atlas.tiles[0]?.side ?? 0))) {
       throw new Error("GridPyramid: a corner build (a seed level's tile) needs the flat layout and fits its tile");
     }
@@ -411,9 +408,7 @@ export class GridPyramid {
       grid === undefined ? this.scatterTarget : { ...this.scatterTarget, scissor: [0, 0, grid, grid] },
     );
     this.scatterUniforms["u_width"] = width;
-    this.scatterUniforms["u_tableWidth"] = segments.width;
-    const bindings: Record<string, Texture> = { u_pos: posTex, u_segBox: segments.box, u_segInfo: segments.info };
-    if (slotSeg) bindings["u_slotSeg"] = slotSeg;
+    const bindings: Record<string, Texture> = { u_pos: posTex };
     if (this.unit) {
       this.scatterUniforms["u_massive"] = input.mass ? 1 : 0;
       bindings["u_mass"] = input.mass ?? this.unit;

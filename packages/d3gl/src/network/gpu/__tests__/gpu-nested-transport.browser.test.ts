@@ -3,6 +3,7 @@
  * fallback, and `layout({ backend: "gpu", nested })` through the engine.
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { cdp } from "vitest/browser";
 import type { Device } from "@luma.gl/core";
 import { WebGLDevice } from "@luma.gl/webgl";
 import { makeTestDevice } from "./_device.js";
@@ -383,6 +384,52 @@ describe("startGpuNestedLayout (#355)", () => {
     const at = frames;
     await new Promise((r) => setTimeout(r, 200));
     expect(frames).toBe(at);
+  });
+
+  it("holds the prep's arrays only until they are uploaded, and the solver only until the run settles (#381)", async () => {
+    const collect = (): Promise<unknown> => cdp().send("HeapProfiler.collectGarbage");
+    const alive = (refs: ReadonlyMap<string, WeakRef<object>>): string[] => [...refs].filter(([, ref]) => ref.deref()).map(([name]) => name);
+    const prep = new Map<string, WeakRef<object>>();
+    const solver = new Map<string, WeakRef<object>>();
+    // Wrapped by hand: a vitest spy keeps its calls' arguments, which would hold what this test sees released.
+    const programs = GpuNestedLayout.programs;
+    const beginTick = GpuNestedLayout.prototype.beginTick;
+    GpuNestedLayout.programs = (plan, options) => {
+      const { topo: t } = plan;
+      const held = { topology: t, "spring offsets": t.springs.offsets, "spring neighbours": t.springs.neighbors, "node slots": t.nodeSlot, seed: t.seed, "collision plan": t.collision };
+      for (const [name, value] of Object.entries(held)) prep.set(name, new WeakRef(value));
+      return programs(plan, options);
+    };
+    GpuNestedLayout.prototype.beginTick = function (this: GpuNestedLayout) {
+      if (!solver.has("layout")) solver.set("layout", new WeakRef(this));
+      beginTick.call(this);
+    };
+    try {
+      let painted: () => void = () => {};
+      const firstFrame = new Promise<void>((resolve) => (painted = resolve));
+      const running = startGpuNestedLayout(device, graphOver(tree), tree, { iterations: 5000, radius }, () => painted(), { frameEvery: 1 });
+      let settled = false;
+      void running.settled.then(() => (settled = true));
+      await firstFrame;
+      await collect();
+      expect(settled, "the solve is still running").toBe(false);
+      expect(prep.size).toBe(6);
+      expect(alive(prep), "prep arrays held by a running solve").toEqual([]);
+      expect(alive(solver)).toEqual(["layout"]);
+      running.stop();
+
+      solver.clear();
+      const done = startGpuNestedLayout(device, graphOver(tree), tree, { iterations, radius }, () => {}, { frameEvery: 10 });
+      await done.settled;
+      expect(solver.size).toBe(1);
+      await collect();
+      expect(alive(solver), "the solver held by a settled run's handle").toEqual([]);
+      expect(done.transport).toBe("gpu"); // the handle itself is still held, as the engine holds it
+      done.stop();
+    } finally {
+      GpuNestedLayout.programs = programs;
+      GpuNestedLayout.prototype.beginTick = beginTick;
+    }
   });
 });
 

@@ -1,7 +1,7 @@
 import type { Device, Texture, RenderPass } from "@luma.gl/core";
 import type { Model } from "@luma.gl/engine";
 import { SLOT_TEXEL_GLSL } from "../textures.js";
-import { SEGMENT_OF_GLSL, segmentDefines } from "../segment-table.js";
+import { SEGMENT_OF_GLSL, segmentDefines, slotSegBinding, type SolverSegments } from "../segment-table.js";
 import { ADDITIVE_BLEND, fullScreenProgram, layoutModel, type PassUniforms } from "./fullscreen.js";
 import type { LayoutProgram } from "../programs.js";
 
@@ -58,19 +58,13 @@ void main() {
 `;
 }
 
-/** Uniforms consumed by the centering force pass. */
-export interface CenteringUniforms {
+/** Per-draw inputs of the centering pass. */
+export interface CenteringInput {
+  /** Current slot positions (rg32float slot atlas). */
+  posTex: Texture;
+  /** Number of real slots. */
   count: number;
-  width: number;
-}
-
-/** The segment-table textures the centering pass reads. */
-export interface CenteringSegments {
-  /** `(Σx, Σy, Σ|v|, count)` per segment — this tick's range-query output. */
-  stats: Texture;
-  /** `(repulsion, centering, softening, alpha0)` per segment. */
-  param: Texture;
-  /** Segment-table atlas width. */
+  /** Slot atlas width. */
   width: number;
 }
 
@@ -88,34 +82,24 @@ export function centeringProgram(singleSegment: boolean): LayoutProgram {
 export class CenteringPass {
   private readonly model: Model;
   private readonly uniforms: PassUniforms;
-  private readonly singleSegment: boolean;
 
-  /** @param singleSegment S = 1 (the flat layout): the segment id is the constant 0, no `slotSeg`. */
-  constructor(device: Device, singleSegment: boolean) {
-    this.singleSegment = singleSegment;
+  constructor(device: Device, segments: SolverSegments) {
+    const { table } = segments;
     this.uniforms = {
       u_count: 0,
       u_width: 1,
-      u_tableWidth: 1,
+      u_tableWidth: table.width,
     };
     // Additive blend: accumulate alongside repulsion + attraction.
-    this.model = layoutModel(device, centeringProgram(singleSegment), this.uniforms, ADDITIVE_BLEND);
+    this.model = layoutModel(device, centeringProgram(segments.singleSegment), this.uniforms, ADDITIVE_BLEND);
+    this.model.setBindings({ u_segStats: table.stats, u_segParam: table.param, ...slotSegBinding(segments) });
   }
 
-  /**
-   * Draw centering forces into an already-open force-accumulation render pass. `slotSeg` (the segment
-   * id per slot) is required with more than one segment and ignored with one.
-   */
-  run(pass: RenderPass, posTex: Texture, segments: CenteringSegments, u: CenteringUniforms, slotSeg: Texture | null): void {
-    this.uniforms["u_count"] = u.count;
-    this.uniforms["u_width"] = u.width;
-    this.uniforms["u_tableWidth"] = segments.width;
-    if (this.singleSegment) {
-      this.model.setBindings({ u_pos: posTex, u_segStats: segments.stats, u_segParam: segments.param });
-    } else {
-      if (!slotSeg) throw new Error("CenteringPass: a many-segment layout needs the slot → segment texture");
-      this.model.setBindings({ u_pos: posTex, u_segStats: segments.stats, u_segParam: segments.param, u_slotSeg: slotSeg });
-    }
+  /** Draw centering forces into an already-open force-accumulation render pass. */
+  run(pass: RenderPass, input: CenteringInput): void {
+    this.uniforms["u_count"] = input.count;
+    this.uniforms["u_width"] = input.width;
+    this.model.setBindings({ u_pos: input.posTex });
     this.model.draw(pass);
   }
 

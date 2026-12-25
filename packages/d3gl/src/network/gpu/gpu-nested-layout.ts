@@ -1,19 +1,18 @@
 import type { Device, Framebuffer, SamplerProps, Texture } from "@luma.gl/core";
-import type { LayoutGraph } from "../force.js";
 import { NESTED, WARM_ALPHA, nestedAlphaDecay } from "../nested-layout.js";
 import { atlasWidth, pingPong, type PingPong } from "./textures.js";
 import { beginPass, type PassUniforms } from "./passes/fullscreen.js";
 import { SegmentedReduce, segmentedReducePrograms, type RangeTarget, type ReduceMap } from "./passes/segmented-reduce.js";
 import { GridPyramid, gridPyramidPrograms } from "./passes/grid-pyramid.js";
-import { RepulsionPass, repulsionProgram, type RepulsionVariant } from "./passes/repulsion.js";
+import { RepulsionPass, repulsionProgram, type RepulsionPaths } from "./passes/repulsion.js";
 import { NestedIntegratePass, NestedPredictPass, nestedIntegrateProgram, nestedPredictProgram, type NestedSlotInputs } from "./passes/nested.js";
 import { COLLISION_STEPS, CollisionGrid, collisionGridProgramList, collisionGridSide, type CollisionInputs } from "./passes/collision.js";
 import { COLLISION_LIST_MAX } from "./collision-plan.js";
 import { NestedComposePass, nestedComposeProgram } from "./passes/nested-compose.js";
-import { GpuSprings, springPrograms, springVariant } from "./springs.js";
+import { GpuSprings, rowsVariant, springPrograms } from "./springs.js";
 import type { LayoutProgram } from "./programs.js";
 import type { NestedSpringInputs } from "./passes/attraction.js";
-import { SegmentTable, type SegmentRow } from "./segment-table.js";
+import { SegmentTable, type SegmentRow, type SolverSegments } from "./segment-table.js";
 import { TILE_MIN_SIDE, assertAtlasFits, packTiles, segmentSoftening, slotSegments, type SlotRange, type TileAtlas } from "./segments.js";
 import { NESTED_MAX_SLOTS, gpuNestedSlotNeed, type GpuLayoutNeed } from "./device-caps.js";
 import type { PackedPositions } from "./async-readback.js";
@@ -163,8 +162,8 @@ export interface NestedLayoutPlan {
 }
 
 /** The nested layout's repulsion variant: many segments, the exact loop and the tiles of `atlas`. */
-function nestedRepulsion(atlas: TileAtlas): RepulsionVariant {
-  return { singleSegment: false, levelCount: atlas.levels.length, exact: true };
+function nestedRepulsion(atlas: TileAtlas): RepulsionPaths {
+  return { levelCount: atlas.levels.length, exact: true };
 }
 
 /** The {@link NestedLayoutPlan} of `topo`. O(S log S) over S segments. */
@@ -195,7 +194,7 @@ export function gpuNestedLayoutNeed(plan: NestedLayoutPlan): GpuLayoutNeed {
   const { topo, atlas, collide } = plan;
   return {
     ...gpuNestedSlotNeed(topo.slotCount),
-    springSide: atlasWidth(2 * topo.linkSource.length),
+    springSide: atlasWidth(topo.springs.neighbors.length),
     pyramidSide: Math.max(atlas.width, atlas.height),
     nested: { slots: topo.slotCount, collideSide: collide.width, gridSide: collisionGridSide(atlasWidth(topo.slotCount), topo.collision) },
   };
@@ -224,7 +223,13 @@ export interface GpuNestedLayoutOptions {
  */
 export class GpuNestedLayout implements StreamSolver {
   private readonly device: Device;
-  private readonly topo: NestedSolverTopology;
+  // The solve's own numbers. The plan and its topology are not kept: their arrays are in the textures once the
+  // constructor returns, and the solve reads none of them again (#381).
+  /** Leaves: the positions a readback returns (in node order). */
+  readonly nodeCount: number;
+  /** Solve ticks of the whole layout. */
+  private readonly iterations: number;
+  private readonly rootRadius: number;
   /** Slots, slot atlas width and height. */
   private readonly slots: number;
   private readonly width: number;
@@ -301,7 +306,7 @@ export class GpuNestedLayout implements StreamSolver {
 
   /** The next item's estimated GPU time, ms, for the stream tick the solve is at. */
   itemCostMs(kind: ItemKind, bands: number): number {
-    const leaves = this.topo.leafCount;
+    const leaves = this.nodeCount;
     if (this.organising) return itemCostMs(kind, leaves, bands, NESTED_ORGANISE_NS);
     if (kind === "prep") return NESTED_COMPACT_BUDGET_SHARE * (NESTED_COMPACT.prepMs + (NESTED_COMPACT.prepNsPerLeaf * leaves) / 1e6);
     if (kind === "force") return this.gatherMs / Math.max(1, bands);
@@ -310,34 +315,25 @@ export class GpuNestedLayout implements StreamSolver {
 
   /** Estimated GPU time of a readback's composition, ms. */
   get readbackCostMs(): number {
-    return (NESTED_READBACK_NS * this.topo.leafCount) / 1e6;
+    return (NESTED_READBACK_NS * this.nodeCount) / 1e6;
   }
 
   /**
    * Every program a nested layout of `plan` with `options` compiles, as its passes declare them (#385) — so a
-   * transport can compile them all at once, in parallel, before it builds the layout. Pure, no GPU work. The
-   * springs' variant (hub rows or not) needs the links' row lengths, counted here over the plan's links:
-   * O(slots + links), one slot-sized count array (the constructor's CSR build counts them again).
+   * transport can compile them all at once, in parallel, before it builds the layout. Pure, no GPU work, and
+   * no pass over the slots or links: the springs' variant (hub rows or not) comes from their built rows.
    */
   static programs(plan: NestedLayoutPlan, options: GpuNestedLayoutOptions = {}): LayoutProgram[] {
     const { topo, atlas } = plan;
     const reduce = segmentedReducePrograms(NESTED_REDUCE_MAP);
-    // Each link adds to both endpoints' rows, as buildCSR counts them for the springs' CSR.
-    const degree = new Uint32Array(topo.slotCount);
-    for (let e = 0; e < topo.linkSource.length; e++) {
-      const i = topo.linkSource[e] ?? 0;
-      const j = topo.linkTarget[e] ?? 0;
-      degree[i] = (degree[i] ?? 0) + 1;
-      degree[j] = (degree[j] ?? 0) + 1;
-    }
     const programs = [reduce.level1, reduce.level, reduce.query];
     if (atlas.levels.length > 0) {
       const pyramid = gridPyramidPrograms(false, false);
       programs.push(pyramid.scatter, pyramid.reduce);
     }
     programs.push(
-      repulsionProgram(nestedRepulsion(atlas)),
-      ...springPrograms(springVariant({ springWeight: topo.linkWeight }, degree, true)),
+      repulsionProgram({ ...nestedRepulsion(atlas), singleSegment: false }),
+      ...springPrograms(rowsVariant(topo.springs, true)),
       nestedPredictProgram(),
       nestedIntegrateProgram(),
       ...collisionGridProgramList(topo.collision, { stats: options.collisionStats === true }),
@@ -349,7 +345,9 @@ export class GpuNestedLayout implements StreamSolver {
   constructor(device: Device, plan: NestedLayoutPlan, options: GpuNestedLayoutOptions = {}) {
     const topo = plan.topo;
     this.device = device;
-    this.topo = topo;
+    this.nodeCount = topo.leafCount;
+    this.iterations = topo.iterations;
+    this.rootRadius = topo.rootRadius;
     // Anything created before a later step throws (a shader the driver rejects, a limit) is freed.
     const own = <T extends { destroy(): void }>(resource: T): T => {
       this.owned.push(resource);
@@ -477,18 +475,11 @@ export class GpuNestedLayout implements StreamSolver {
         { u_slotSeg: this.slotSeg, u_rad: this.radius, u_segSum: this.segments.stats },
       ];
       this.reduceUniforms["u_segTableWidth"] = tw;
-      this.pyramid = atlas.levels.length > 0 ? own(new GridPyramid(device, atlas, false)) : null;
-      this.repulsion = own(new RepulsionPass(device, nestedRepulsion(atlas)));
+      const solverSegments: SolverSegments = { singleSegment: false, table: this.segments, slotSeg: this.slotSeg };
+      this.pyramid = atlas.levels.length > 0 ? own(new GridPyramid(device, solverSegments, atlas)) : null;
+      this.repulsion = own(new RepulsionPass(device, solverSegments, nestedRepulsion(atlas)));
 
-      const links: LayoutGraph = {
-        nodeCount: slots,
-        edgeCount: topo.linkSource.length,
-        source: topo.linkSource,
-        target: topo.linkTarget,
-        springWeight: topo.linkWeight,
-        positions: new Float32Array(0),
-      };
-      this.springs = own(new GpuSprings(device, links, { nested: true, rowScale: topo.springScale }));
+      this.springs = own(new GpuSprings(device, topo.springs, { nested: true }));
       this.predict = own(new NestedPredictPass(device));
       this.integratePass = own(new NestedIntegratePass(device, 1 - NESTED.DECAY));
       this.collision = own(
@@ -539,11 +530,6 @@ export class GpuNestedLayout implements StreamSolver {
 
   // ── StreamSolver / ReadbackSource ──────────────────────────────────────────
 
-  /** Leaves: the positions a readback returns (in node order). */
-  get nodeCount(): number {
-    return this.topo.leafCount;
-  }
-
   /** Rows of the slot atlas — the domain the repulsion bands cut. */
   get atlasRows(): number {
     return this.height;
@@ -559,7 +545,7 @@ export class GpuNestedLayout implements StreamSolver {
    * {@link COLLISION_STEPS} per compact tick.
    */
   get streamTicks(): number {
-    return this.organise + COLLISION_STEPS * Math.max(0, this.topo.iterations - this.organise);
+    return this.organise + COLLISION_STEPS * Math.max(0, this.iterations - this.organise);
   }
 
   /** Run `ticks` whole solve ticks, every item unsliced — for tests and one-off solves. */
@@ -590,7 +576,7 @@ export class GpuNestedLayout implements StreamSolver {
 
   /** The whole-slot range (the last row of the table): its stats refuse a non-finite readback. */
   get statsTexel(): readonly [number, number] {
-    const s = this.topo.segStart.length;
+    const s = this.segments.size - 1;
     return [s % this.segments.width, Math.floor(s / this.segments.width)];
   }
 
@@ -606,8 +592,6 @@ export class GpuNestedLayout implements StreamSolver {
         posTex: this.pos.readTex,
         width: this.width,
         count: this.slots,
-        segments: this.segments,
-        slotSeg: this.slotSeg,
       });
       this.device.submit();
       return;
@@ -645,9 +629,7 @@ export class GpuNestedLayout implements StreamSolver {
       count: this.slots,
       width: this.width,
       theta: NESTED_THETA,
-      segments: this.segments,
       pyramid: this.pyramid,
-      slotSeg: this.slotSeg,
     });
     pass.end();
     this.device.submit();
@@ -758,7 +740,7 @@ export class GpuNestedLayout implements StreamSolver {
       segNested: this.segNested,
       rootX: this.rootX,
       rootY: this.rootY,
-      rootRadius: this.topo.rootRadius,
+      rootRadius: this.rootRadius,
     });
   }
 
@@ -773,9 +755,9 @@ export class GpuNestedLayout implements StreamSolver {
     const { width, height, framebuffer } = this.compose;
     const pixels = this.device.readPixelsToArrayWebGL(framebuffer, { sourceWidth: width, sourceHeight: height });
     if (!(pixels instanceof Float32Array)) throw new Error("GpuNestedLayout: expected a float readback");
-    positions.set(pixels.subarray(0, 2 * this.topo.leafCount));
+    positions.set(pixels.subarray(0, 2 * this.nodeCount));
     if (discs) {
-      const from = 4 * Math.ceil(this.topo.leafCount / 2);
+      const from = 4 * Math.ceil(this.nodeCount / 2);
       discs.set(pixels.subarray(from, from + Math.min(discs.length, this.compose.extraFloats)));
     }
   }

@@ -107,6 +107,28 @@ export class SegmentTable {
 }
 
 /**
+ * What a solver's passes read of its segments: fixed per topology, so a pass takes it at construction, never
+ * per build or draw (#394). With one segment (S = 1, the flat layout) the segment id is the constant 0 and
+ * there is no `slotSeg`; with more, the slot → segment texture is required ({@link SEGMENT_OF_GLSL}).
+ *
+ * The textures are fixed, their contents are not: the range query writes the table's `stats` and `box` each
+ * tick, and {@link SegmentTable.setRange} rewrites a row's `info` in place.
+ */
+export type SolverSegments =
+  | { readonly singleSegment: true; readonly table: SegmentTable }
+  | {
+      readonly singleSegment: false;
+      readonly table: SegmentTable;
+      /** The segment id of every slot (`r32uint`, the slot atlas). */
+      readonly slotSeg: Texture;
+    };
+
+/** The `u_slotSeg` binding of a pass over `segments`: none with a single segment. */
+export function slotSegBinding(segments: SolverSegments): Record<string, Texture> {
+  return segments.singleSegment ? {} : { u_slotSeg: segments.slotSeg };
+}
+
+/**
  * The shader defines of a segment layout, spliced after `#version`: `SINGLE_SEGMENT` when S = 1 (the
  * flat layout), so the segment id is the constant 0 and no `slotSeg` texture exists (spec §5.3: flat
  * pays nothing for segments), plus the `segInfo` flag the passes branch on ({@link SEGMENT_HAS_TILE}).

@@ -1,6 +1,6 @@
 /**
- * An executable spec of the batched GPU nested solve (#355) in float64: the same slots, segments, links
- * and constants as `GpuNestedLayout`, and the same Jacobi update — every term of a tick reads one state,
+ * An executable spec of the batched GPU nested solve (#355) in float64: the same slots, segments, spring
+ * rows and constants as `GpuNestedLayout`, and the same Jacobi update — every term of a tick reads one state,
  * where the CPU `nestedLayout` applies its links and collision pairs one after another. Repulsion is
  * exact all-pairs within each segment (the GPU's exact loop; its segments above 32 children traverse a
  * grid pyramid instead, so compare those with the pyramid's tolerance). Test helper only.
@@ -23,14 +23,6 @@ export class NestedJacobiReference {
   readonly vy: Float64Array;
   private readonly topo: NestedSolverTopology;
   private readonly segOf: Uint32Array;
-  /**
-   * CSR of the links in buildCSR's order (per link: its source's row, then its target's): neighbour and
-   * weight, the weight times the row slot's spring relaxation (`springScale`) and rounded to float32, as
-   * the GPU springs upload it.
-   */
-  private readonly rowStart: Uint32Array;
-  private readonly rowNbr: Uint32Array;
-  private readonly rowW: Float64Array;
   private tick = 0;
   private alphaCold = 1;
   private alphaWarm = WARM_ALPHA;
@@ -51,32 +43,6 @@ export class NestedJacobiReference {
     }
     this.segOf = new Uint32Array(n);
     topo.segStart.forEach((start, s) => this.segOf.fill(s, start, start + at(topo.segCount, s)));
-    const L = topo.linkSource.length;
-    const start = new Uint32Array(n + 1);
-    for (let l = 0; l < L; l++) {
-      const a = at(topo.linkSource, l) + 1;
-      const b = at(topo.linkTarget, l) + 1;
-      start[a] = at(start, a) + 1;
-      start[b] = at(start, b) + 1;
-    }
-    for (let i = 0; i < n; i++) start[i + 1] = at(start, i + 1) + at(start, i);
-    this.rowStart = start;
-    this.rowNbr = new Uint32Array(2 * L);
-    this.rowW = new Float64Array(2 * L);
-    const cursor = start.slice(0, n);
-    const put = (row: number, nbr: number, w: number): void => {
-      const p = at(cursor, row);
-      this.rowNbr[p] = nbr;
-      this.rowW[p] = w;
-      cursor[row] = p + 1;
-    };
-    for (let l = 0; l < L; l++) {
-      const a = at(topo.linkSource, l);
-      const b = at(topo.linkTarget, l);
-      const w = at(topo.linkWeight, l);
-      put(a, b, Math.fround(w * at(topo.springScale, a)));
-      put(b, a, Math.fround(w * at(topo.springScale, b)));
-    }
   }
 
   private alpha(slot: number): number {
@@ -116,6 +82,8 @@ export class NestedJacobiReference {
       sy[i] = at(vy, i) + alpha * ry - yi * NESTED.GRAVITY * alpha;
     }
     // Springs at the predictor x + v*, then v' = (v* + ½ α Σ) · (1 − DECAY), x' = x + v'.
+    const { springs } = topo;
+    const weights = springs.weights ?? new Float32Array(0);
     const nx = new Float64Array(n);
     const ny = new Float64Array(n);
     for (let i = 0; i < n; i++) {
@@ -124,14 +92,14 @@ export class NestedJacobiReference {
       const ri = at(topo.radius, i);
       let fx = 0;
       let fy = 0;
-      for (let e = at(this.rowStart, i); e < at(this.rowStart, i + 1); e++) {
-        const j = at(this.rowNbr, e);
+      for (let e = at(springs.offsets, i); e < at(springs.offsets, i + 1); e++) {
+        const j = at(springs.neighbors, e);
         const rj = at(topo.radius, j);
         const dx = at(x, j) + at(sx, j) - pix;
         const dy = at(y, j) + at(sy, j) - piy;
         const d = Math.hypot(dx, dy) || 1e-9;
         const rest = organising ? 0 : (ri + rj) * NESTED.PAD;
-        const g = ((at(this.rowW, e) * Math.max(0, d - rest)) / d) * ((rj * rj) / (ri * ri + rj * rj));
+        const g = ((at(weights, e) * Math.max(0, d - rest)) / d) * ((rj * rj) / (ri * ri + rj * rj));
         fx += g * dx;
         fy += g * dy;
       }
