@@ -216,7 +216,7 @@ export interface DataLabelOptions<D = unknown> {
  * and its accessors (`fill`/`stroke`/`tooltip`/`hover`) stay bound to the same `D` and can't
  * detype. {@link BaseEngine} stores specs datum-erased (`LayerSpec<unknown>` — the engine
  * never inspects a datum, it only pairs `data[i]` back with the layer's own accessors);
- * the typed→erased hand-off happens at the {@link BaseEngine.registerLayer} overload.
+ * the typed→erased hand-off happens at the {@link BaseEngine.installLayer} overload.
  */
 export interface LayerSpec<D = unknown> {
   name: string;
@@ -397,7 +397,7 @@ export abstract class BaseEngine {
   /** Selected ids per layer (gesture-driven multi-select, #79). */
   private selected = new Map<string, Set<string | number>>();
   /** Scene layers selected while {@link awaitedLayer} (#428): the selection's style overrides need the
-   *  layer's ids, so {@link registerLayer} builds them when the layer arrives. */
+   *  layer's ids, so {@link installLayer} builds them when the layer arrives. */
   private pendingSelection = new Set<string>();
   /** Transient hover ids per instanced-lane layer (#105 N7c-2) — the hover-ring set, distinct from
    *  the persistent `selected` set. Read by a lane's companion highlight strategy. At most one entry. */
@@ -936,17 +936,44 @@ export abstract class BaseEngine {
    *  drawn as pixel offsets, so they bake at a pixel tolerance rather than {@link curveTolerance}.
    *  Derived from the spec's own `sizeMode` — the same field every push hands the backend — so the
    *  bake and the draw can't disagree: a spec's sizeMode never changes after registration, and a
-   *  new one arrives as a new spec through {@link registerLayer}, which rebuilds the group. */
+   *  new one arrives as a new spec through {@link installLayer}, which rebuilds the group. */
   private groupOptions(spec: LayerSpec): GroupOptions {
     return { anchoredTolerance: anchoredCurveTolerance(this.curveTolerance, spec.sizeMode === "screen") };
   }
 
-  /** Register/replace a layer: build its Scene group, apply accessors, index, push.
+  /** Register/replace a layer and draw it: {@link installLayer}, then one push and repaint of every layer. */
+  protected registerLayer<D>(spec: LayerSpec<D>): void {
+    this.installLayer(spec);
+    this.pushLayers();
+  }
+
+  /** Replace several layers with ONE push (#360), as a push uploads EVERY layer: `build` calls
+   *  {@link installLayer} for each. The backend first lets go of the layers it holds, which the push replaces
+   *  anyway: otherwise the old geometry of all of them stays alive beside the new until the push, instead of
+   *  one layer's at a time (#290). The push runs even if `build` throws, so a throw does not leave the backend
+   *  empty. Nothing is painted, so the last frame stays on screen until the caller paints ({@link paintLayers},
+   *  or {@link render}). Returns false when the push is withheld and there is nothing to paint: the "auto"
+   *  placeholder then holds no layers, as {@link skipPlaceholderPaint} means it to at that size. Its last frame
+   *  stays on screen, but a repaint or an export shows no layers until a push goes through, at the latest when
+   *  the next backend installs. */
+  protected replaceLayers(build: () => void): boolean {
+    this.handle?.backend.setLayers([]);
+    let pushed = false;
+    try {
+      build();
+    } finally {
+      pushed = this.pushScene();
+    }
+    return pushed;
+  }
+
+  /** Install/replace a layer in the retained state: build its Scene group, apply accessors, index. The
+   *  backend sees it at the next push, so install several layers together in one {@link replaceLayers}.
    *  The generic overload is the typed→erased seam: engines construct a `LayerSpec<D>` with
    *  their concrete datum; storage is datum-erased (`LayerSpec<unknown>`) because the engine
    *  only ever pairs `spec.data[i]` with the same spec's accessors — it never inspects a datum. */
-  protected registerLayer<D>(spec: LayerSpec<D>): void;
-  protected registerLayer(spec: LayerSpec): void {
+  protected installLayer<D>(spec: LayerSpec<D>): void;
+  protected installLayer(spec: LayerSpec): void {
     if (spec.name.endsWith(HIGHLIGHT_SUFFIX)) throw new Error(`layer name suffix "${HIGHLIGHT_SUFFIX}" is reserved`);
     this.scene.group(spec.name, spec.build, this.groupOptions(spec));
     this.applyAccessors(spec);
@@ -974,7 +1001,6 @@ export abstract class BaseEngine {
     if (spec.hover || spec.tooltip) this.attachPointer();
     // Attach pointer down/up when the layer is selectable (idempotent via same ref).
     if (spec.selectable) this.attachSelectPointer();
-    this.pushLayers();
   }
 
   /** Remove a Scene layer entirely: drop its spec, indexes, interaction state, and Scene group, then
@@ -1013,7 +1039,7 @@ export abstract class BaseEngine {
    *  Always stores the spec so a not-ready registration is replayed on backend install.
    *  When a backend IS live: activate it if supported, else remove the spec + throw
    *  (an explicit unsupported backend, e.g. SVG). When no backend is live yet: defer.
-   *  The generic overload is the typed→erased seam (see {@link registerLayer}). */
+   *  The generic overload is the typed→erased seam (see {@link installLayer}). */
   protected registerPassThrough<D>(spec: PassThroughSpec<D>): void;
   protected registerPassThrough(spec: PassThroughSpec): void {
     this.ptSpecs.set(spec.name, spec);
@@ -1140,12 +1166,10 @@ export abstract class BaseEngine {
     for (const id of ids) spec.ids.push(id);
     ids.forEach((id, j) => existing.set(id, dataStart + j)); // commit ids to the persistent map
     this.layerIds.set(name, existing);
-    // Which appended ids actually produced a drawable (culling may drop some)?
-    // (DrawableVector copies its color into a fresh tuple at read time, so we must
-    //  color the scene FIRST, then read the drawables we hand to the hit index /
-    //  backend — otherwise they'd carry the default transparent fill and not paint.)
-    const present = new Set(this.scene.drawables(name, drawOffset).map((d) => d.id));
-    this.applyAccessors(spec, dataStart, present);
+    // DrawableVector copies its color into a fresh tuple at read time, so we must
+    // color the scene FIRST, then read the drawables we hand to the hit index /
+    // backend — otherwise they'd carry the default transparent fill and not paint.
+    this.applyAccessors(spec, dataStart);
     const newDrawables = this.scene.drawables(name, drawOffset); // O(new), colored
     this.hitIndexes.get(name)?.append(newDrawables);
     // Skip the GPU push for a layer hidden mid-interaction (mirrors recolor): the
@@ -1354,7 +1378,7 @@ export abstract class BaseEngine {
     const ids = idOrIds == null ? null : Array.isArray(idOrIds) ? [...idOrIds] : [idOrIds as string | number];
     const spec = this.specs.find((s) => s.name === name);
     if (!spec) {
-      // An awaited layer (#428) keeps the highlight by name; registerLayer draws it.
+      // An awaited layer (#428) keeps the highlight by name; installLayer builds it.
       if (this.awaitedLayer(name) !== "scene") return this;
       if (ids === null) this.highlights.delete(name);
       else this.highlights.set(name, { ids, styleOrDraw });
@@ -2181,7 +2205,7 @@ export abstract class BaseEngine {
       this.host.addEventListener("pointercancel", this.onPointerCancel);
     } else if (event === "select") {
       // Pure observer — registering on("select") does NOT attach gesture listeners.
-      // Gesture attachment happens in registerLayer when a layer has `selectable` set.
+      // Gesture attachment happens in installLayer when a layer has `selectable` set.
       this.selectCb = cb as ((selected: HoverHit[], ev?: PointerEvent) => void) | null;
     }
     return this;
@@ -2702,18 +2726,16 @@ export abstract class BaseEngine {
   private resolve(a: Accessor<unknown, string> | undefined, d: unknown, i: number): string | undefined {
     return typeof a === "function" ? a(d, i) : a;
   }
-  private applyAccessors(spec: LayerSpec, start = 0, present?: Set<string | number>): void {
+  /** Colour the drawables of the data from `start` on: O(new) for an append, every datum for a (re)build. */
+  private applyAccessors(spec: LayerSpec, start = 0): void {
     // A spec has one id per datum, but the built group may have fewer drawables —
     // e.g. geoLayer culls back-hemisphere points on a globe, so those ids have no
     // drawable. Only color the ids actually present (setFill/Stroke throw on
     // unknown ids), which keeps the typo guard for genuinely-missing drawables.
-    // `present` is supplied by the append path (only the new drawables) so coloring
-    // stays O(new); a full (re)build passes nothing and scans all drawables.
-    const ids = present ?? new Set(this.scene.drawables(spec.name).map((dr) => dr.id));
     for (let i = start; i < spec.data.length; i++) {
       const d = spec.data[i]!;
       const id = spec.ids[i]!;
-      if (!ids.has(id)) continue;
+      if (!this.scene.has(spec.name, id)) continue;
       const fill = this.resolve(spec.fill, d, i);
       if (fill) this.scene.setFill(spec.name, id, fill);
       const stroke = this.resolve(spec.stroke, d, i);
@@ -2727,7 +2749,9 @@ export abstract class BaseEngine {
   private renderSpecs(): LayerSpec[] {
     return this.specs.filter((s) => !(this.interacting && s.hideOnInteraction));
   }
-  private pushLayers(): void {
+  /** Hand the live backend every layer at the current view WITHOUT painting. Returns false when the push is
+   *  withheld from the placeholder canvas. */
+  private pushScene(): boolean {
     // Apply declutter to the Scene flags BEFORE the upload, so the first draw is already
     // decluttered (setTransform's per-zoom pass otherwise wouldn't run until the first gesture).
     // Runs even when the push below is withheld: the flags are Scene state the incoming WebGL
@@ -2736,9 +2760,17 @@ export abstract class BaseEngine {
     // #273: a large scene is not worth pushing to `"auto"`'s throwaway placeholder canvas —
     // `pushRenderLayers()` alone materializes one DrawableVector per drawable, and the paint that
     // follows is discarded by the WebGL install ~100-200 ms later.
-    if (this.skipPlaceholderPaint()) return;
+    if (this.skipPlaceholderPaint()) return false;
     if (this.handle) this.pushRenderLayers(this.handle.backend);
     this.handle?.backend.setTransform(this.transform);
+    return true;
+  }
+  /** Push every layer and repaint: {@link pushScene}, then {@link paintLayers}. */
+  private pushLayers(): void {
+    if (this.pushScene()) this.paintLayers();
+  }
+  /** Paint the pushed layers: the retained ones, then the pass-through layers. */
+  protected paintLayers(): void {
     this.render();
     // render() above clears the canvas and redraws ONLY the retained layers — it has no
     // pass-through point data, so any pass-through pixels are wiped. Repaint the PT layers

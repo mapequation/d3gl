@@ -98,7 +98,6 @@ function plainStyle(n: number): ResolvedNetworkStyle {
     linkWidthOf: () => 1,
     linkStroke: "#999999",
     linkColorOf: () => [153, 153, 153, 255],
-    linkStrokeOf: () => "#999999",
     linkStyle: "line",
     arrowSize: 3,
     directed: false,

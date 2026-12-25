@@ -54,7 +54,6 @@ function halfArrowStyle(n: number): ResolvedNetworkStyle {
     linkWidthOf: (w) => 0.4 + w,
     linkStroke: "#5a6478",
     linkColorOf: () => grey,
-    linkStrokeOf: () => "#5a6478",
     linkStyle: "half-arrow",
     arrowSize: 3,
     directed: true,

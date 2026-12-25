@@ -770,8 +770,13 @@ export class Scene {
     return v;
   }
 
+  /** Whether a domain id has a drawable (false: unknown, or culled at build time). O(1), builds no vector view. */
+  has(name: string, id: string | number): boolean {
+    return this.get(name).idToDrawable.has(id);
+  }
+
   /** The vector view of ONE drawable by domain id, or null when the id has no
-   *  drawable (unknown, or culled at build time). O(1) lookup. */
+   *  drawable ({@link has}). O(1) lookup. */
   drawableOf(name: string, id: string | number): DrawableVector | null {
     const data = this.get(name);
     const i = data.idToDrawable.get(id);

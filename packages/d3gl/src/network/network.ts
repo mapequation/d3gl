@@ -1,7 +1,7 @@
 import { BaseEngine, type BaseEngineOptions, type HoverHit, type InteractiveLayerOptions, type LaneInteractive, type LayerSpec, type NodeDragSession } from "../map/base-engine.js";
 import { resolveLoopLength, resolveLoopSpread } from "../core/loop-drop.js";
 import { emitSelfLoops, emitSelfLoopArrows, emitSelfLoopHalfArrows, updateSelfLoops, selfLoopOfEdge, selfLoopSelected, selfLoopLayers, selfLoopSubset, keptLeafLoops, makeKeptLoopsScratch, SELF_LOOP_LAYER, type SelfLoopCache } from "./self-loops.js";
-import { networkLayers, networkLayersFromCache, noLodStyleCache, drawsLinks, frontierCircles, frontierHalos, boundaryRings, boundaryModuleWidths, traceBoundaryRings, pickBoundaryRing, boundaryHighlightCircles, descendantRun, type FrontierHalosData, superEdges, makeSuperEdgesScratch, withLeafLinks, makeLeafLinksScratch, leafLinkEdges, sortEdgeIds, emitNodes, emitLinks, emitArrowLinks, emitHalfLinks, traceFrontierGlyphs, traceFrontierHalos, traceSuperHalfArrows, traceSuperLines, traceSuperArrowLines, isArrowBatch, lineBatchLayer, type LineBatch, physicalPieInstances, physicalPieSelected, tracePieWedges, rgbaCss, pickNodes, regionNodes, resolveNodeRadii, resolveNodeRadiusAggregate, resolveImportance, resolveFlowBorder, resolveNodeFill, resolveNodeColors, isModuleFill, moduleFillColors, modulePalette, paletteRGBA, pathRGBA, moduleBorderValues, applyModuleBorder, treeBorderColors, resolveLinkWidthOf, resolveLinkColorOf, resolveLinkStrokeOf, flowBorderInnerRadii, type ResolvedNetworkStyle, type SuperEdgeStyleResolved, type SuperEdgesData, type ModuleBoundaryResolved, type AggregateOutlineResolved, type NoLodStyleCache, type NodeRadiusSpec, type ImportanceSpec, type FlowBorderSpec, type NodeFillSpec, type ResolvedNodeFill, type ModulePalette, type ModuleColor, type ConstBorder, type LinkWidthSpec, type LinkColorSpec, type LinkStyle, type RGBAValue, resolveNodeBorder, darkenedCss } from "./glyphs.js";
+import { networkLayers, networkLayersFromCache, noLodStyleCache, drawsLinks, frontierCircles, frontierHalos, boundaryRings, boundaryModuleWidths, traceBoundaryRings, pickBoundaryRing, boundaryHighlightCircles, descendantRun, type FrontierHalosData, superEdges, makeSuperEdgesScratch, withLeafLinks, makeLeafLinksScratch, leafLinkEdges, sortEdgeIds, emitNodes, emitLinks, emitArrowLinks, emitHalfLinks, traceFrontierGlyphs, traceFrontierHalos, traceSuperHalfArrows, traceSuperLines, traceSuperArrowLines, isArrowBatch, lineBatchLayer, type LineBatch, physicalPieInstances, physicalPieSelected, tracePieWedges, rgbaCss, pickNodes, regionNodes, resolveNodeRadii, resolveNodeRadiusAggregate, resolveImportance, resolveFlowBorder, resolveNodeFill, resolveNodeColors, isModuleFill, moduleFillColors, modulePalette, paletteRGBA, pathRGBA, moduleBorderValues, applyModuleBorder, treeBorderColors, resolveLinkWidthOf, resolveLinkColorOf, flowBorderInnerRadii, type ResolvedNetworkStyle, type SuperEdgeStyleResolved, type SuperEdgesData, type ModuleBoundaryResolved, type AggregateOutlineResolved, type NoLodStyleCache, type NodeRadiusSpec, type ImportanceSpec, type FlowBorderSpec, type NodeFillSpec, type ResolvedNodeFill, type ModulePalette, type ModuleColor, type ConstBorder, type LinkWidthSpec, type LinkColorSpec, type LinkStyle, type RGBAValue, resolveNodeBorder, darkenedCss } from "./glyphs.js";
 import { rgb } from "d3-color";
 import { DRAG_HEAT, ForceLayout, hasLayout, seedPositions, type ForceParams } from "./force.js";
 import { multilevelLayout, type CoarsenOptions } from "./coarsen.js";
@@ -288,6 +288,9 @@ export interface NetworkStyle {
    * Link colour. A single CSS colour (default a light grey), or a `(weight) => cssColour` scale so
    * colour encodes the edge weight/flow (a bare d3 colour scale fits). The arrowhead always takes the
    * link's colour — there is no separate arrow fill.
+   *
+   * A scale must return a CSS colour d3-color can parse: any other string (`""`, `"none"`) draws black.
+   * Return `"transparent"` to hide a link.
    *
    * The colour is captured once per `style()` (or `data()`) call and remembered **per weight**, so a
    * scale must be a pure function of the weight. A scale changed in place (a new domain or range, an
@@ -1394,10 +1397,10 @@ export class Network extends BaseEngine {
   /** Cached resolved style; invalidated on style()/data() to avoid per-zoom O(n) radii recompute. */
   private resolvedCache: ResolvedNetworkStyle | null = null;
   /** The link colour spec resolved once per style()/data() call: the per-weight colour memo
-   *  ({@link resolveLinkColorOf}) and the representative stroke. Kept when only `resolvedCache` is
+   *  ({@link resolveLinkColorOf}). Kept when only `resolvedCache` is
    *  dropped — the state-network "both" view re-applies its dot radius on every streamed frame, and
-   *  rebuilding these there would start the memo cold (and re-run the accessor) once per frame. */
-  private linkColors: { colorOf: (weight: number) => RGBAValue; stroke: string } | null = null;
+   *  rebuilding it there would start the memo cold (and re-run the accessor) once per frame. */
+  private linkColorOf: ((weight: number) => RGBAValue) | null = null;
   /** No-LOD style-derived link/arrow attributes cache (#179), keyed by `resolvedCache` identity + graph:
    *  reused on a position-only layout frame so the colour/width scale accessors run O(edges) ONCE per
    *  style version, not per frame. Invalidated implicitly when `resolvedStyleCached` returns a fresh object. */
@@ -1909,7 +1912,7 @@ export class Network extends BaseEngine {
     this.moduleAggregateFill = null; // and its module colours (#494)
     this.boundaryWidths = null; // and its module-boundary widths
     this.resolvedCache = null;
-    this.linkColors = null;
+    this.linkColorOf = null;
   }
 
   /**
@@ -2449,7 +2452,7 @@ export class Network extends BaseEngine {
     this.resolvedCache = null; // radii/colours/sizeMode changed
     if (this.activeView === "both") this.syncBoth(); // #509: re-packed when the radii or the sizeMode changed
     this.stateFills = null; // a style() call is where a fill accessor's colours are captured again (#494)
-    this.linkColors = null; // the link colour is captured once per style() call
+    this.linkColorOf = null; // the link colour is captured once per style() call
     // Refresh the LOD tree's style geometry (radii/colours) only if a tree already exists. Don't
     // *build* one here: after a data() change the tree is null and the provided modules may not yet
     // match the new graph (lod() supplies fresh ones next) — building now would mismatch and throw.
@@ -4254,7 +4257,8 @@ export class Network extends BaseEngine {
    * emitted layers are the cut frontier rather than the full graph.
    */
   private rebuild(): this {
-    if (!this.graph) return this;
+    const graph = this.graph;
+    if (!graph) return this;
     // Every position-mutating repaint funnels through here (drag, settle, data/layout/view change;
     // streamed frames additionally mark at message time in scheduleLayoutRepaint) — so the no-LOD
     // label grid must not be trusted until rebuilt from the new coordinates (#212). Conservative
@@ -4269,7 +4273,7 @@ export class Network extends BaseEngine {
     // WebGL backend landing moments later throws away — a 611k-edge graph blocked the main thread
     // for ~9.5 s per rebuild before showing anything. Withhold it and let the upgrade paint the
     // first frame; if WebGL never arrives, BaseEngine re-installs canvas and this rebuilds for real.
-    if (!backend.setInstancedLayer && this.skipPlaceholderEmit(this.graph.nodeCount + this.graph.edgeCount)) {
+    if (!backend.setInstancedLayer && this.skipPlaceholderEmit(graph.nodeCount + graph.edgeCount)) {
       this.unregisterLanes();
       this.clearNetworkScene();
       // Nothing is drawn, so nothing is labelled — and `refreshLabels` would scan every node to
@@ -4278,7 +4282,7 @@ export class Network extends BaseEngine {
       this.render();
       return this;
     }
-    const style = this.resolvedStyleCached(this.graph);
+    const style = this.resolvedStyleCached(graph);
     // A streamed spatial tree drawn from here on is held by the lane / Scene until the next rebuild (#343).
     if (this.lodStreamed && this.lodTree === this.lodWorkerTree) this.lodStreamedDrawn = true;
 
@@ -4286,7 +4290,7 @@ export class Network extends BaseEngine {
       // WebGL: register the active instanced lane via BaseEngine's registry. Clear any Scene geometry
       // left from a previous non-WebGL backend so a backend switch doesn't double-draw.
       if (this.sceneActive) {
-        this.registerNetworkScene(this.graph, style, false);
+        this.replaceLayers(() => this.registerNetworkScene(graph, style, false));
         this.sceneActive = false;
       }
       this.syncLane();
@@ -4306,7 +4310,7 @@ export class Network extends BaseEngine {
         // tessellated here only for a frame nobody sees. Draw nothing meanwhile, as the WebGL lane does.
         this.clearNetworkScene();
       } else {
-        this.registerNetworkScene(this.graph, style, true);
+        this.replaceLayers(() => this.registerNetworkScene(graph, style, true)); // painted below, with its labels
         this.sceneActive = true;
       }
     }
@@ -6201,7 +6205,8 @@ export class Network extends BaseEngine {
   /**
    * Register the network as retained Scene layers (links under arrows under nodes) via the
    * PathContext glyph emitters. With `emit: false` the layers are registered empty — used to
-   * clear tessellated geometry when switching to the WebGL instanced lane.
+   * clear tessellated geometry when switching to the WebGL instanced lane. Runs inside
+   * {@link replaceLayers}: {@link rebuild} paints the frame once, after its labels are placed (#360).
    */
   private registerNetworkScene(graph: NetworkGraph, style: ResolvedNetworkStyle, emit: boolean): void {
     // LOD on a vector backend (#138): draw the cut frontier as retained Scene layers instead of the full
@@ -6235,7 +6240,7 @@ export class Network extends BaseEngine {
     // re-bake when a gesture ends, as the screen-mode arrows do (D3): O(state nodes) beside the O(nodes + links)
     // emit that re-bake already pays. World mode needs nothing: syncBoth bakes the offsets into the positions (D4).
     const drawn = emit && style.nodeOffsets ? this.bakedBothGraph(graph, style.nodeOffsets) : graph;
-    this.registerLayer({
+    this.installLayer({
       name: this.CONTAINER_LAYER,
       data: containerIds,
       ids: containerIds,
@@ -6255,16 +6260,20 @@ export class Network extends BaseEngine {
           }
       },
     });
-    // Per-edge link colour (encodes weight/flow); the arrowhead shares it.
+    // Per-edge link colour (encodes weight/flow), from the no-LOD cache's columns the WebGL lane draws with (#366);
+    // the arrowhead shares it. One colour for every link needs no string per edge.
     // A self-link's loop (#505) is drawn with the summed weight of its node's self-links (its drawable is keyed
     // by the first one); the `s === t` test keeps graphs without self-links on the plain lookup.
-    const loops = drawLinks ? (this.noLodCache(graph, style).loops ?? null) : null;
+    const linkCache = drawLinks ? this.noLodCache(graph, style) : null;
+    const loops = linkCache?.loops ?? null;
+    const linkColors = (linkCache?.halfArrows ?? linkCache?.lines)?.colors;
     const linkColorAt = (e: number): string => {
+      if (style.linkStroke !== null) return style.linkStroke;
       if (loops && graph.source[e] === graph.target[e]) {
         const j = selfLoopOfEdge(loops.loops, e);
-        if (j >= 0) return style.linkStrokeOf(loops.loops.weights[j] ?? 0);
+        if (j >= 0) return rgbaCss(loops.colors, j);
       }
-      return style.linkStrokeOf(graph.weight[e] ?? 0);
+      return linkColors ? rgbaCss(linkColors, e) : "";
     };
     // The map glyph (`half-arrow`, directed) is one *filled* shape per link — the head is part of it,
     // so the "links" layer fills and the "arrows" layer stays empty. A directed `line` link fills too (#542,
@@ -6285,7 +6294,7 @@ export class Network extends BaseEngine {
     const arrowLine = !halfArrow && style.directed;
     const arrowBake = arrowLine && linkMode === "screen" ? this.transform.k || 1 : 1;
     const filled = halfArrow || arrowLine;
-    this.registerLayer({
+    this.installLayer({
       name: "links",
       data: edgeIds,
       ids: edgeIds,
@@ -6312,15 +6321,15 @@ export class Network extends BaseEngine {
       },
     });
     // The arrows group stays registered (empty) for its canonical slot: every link's head is part of its own shape (#542).
-    this.registerLayer({ name: "arrows", data: [], ids: [], sizeMode: linkMode, build: () => {} });
+    this.installLayer({ name: "arrows", data: [], ids: [], sizeMode: linkMode, build: () => {} });
     // Module-boundary rings (#329): only the LOD Scene path draws into it; registered empty here so the
     // slot exists in canonical order (above the links, under the nodes, #471) whichever path registers first.
-    this.registerLayer({ name: "module-boundaries", data: [], ids: [], sizeMode: "world", build: () => {} });
+    this.installLayer({ name: "module-boundaries", data: [], ids: [], sizeMode: "world", build: () => {} });
     // Aggregate-outline halo ring: only the LOD Scene path ({@link registerLODScene}) draws into it,
     // but it's registered empty here too so the layer slot exists in canonical order (links < arrows <
     // module-boundaries < node-halos < nodes) — so a backend switch / LOD toggle re-registers into the same
     // slot and the ring never lingers above the nodes nor draws on a full-graph view.
-    this.registerLayer({ name: "node-halos", data: [], ids: [], sizeMode: style.sizeMode, build: () => {} });
+    this.installLayer({ name: "node-halos", data: [], ids: [], sizeMode: style.sizeMode, build: () => {} });
     // Per-node fill: a single colour, or the per-node accessor (categorical module colours, #104 rework).
     const fillSpec = this.styleOpts.nodeFill;
     const nodeColors = style.nodeColors;
@@ -6363,7 +6372,7 @@ export class Network extends BaseEngine {
       : cb
         ? Float32Array.from(style.nodeRadii, (r) => Math.max(0, r - Math.min(r, cb.width)))
         : style.nodeRadii;
-    this.registerLayer({
+    this.installLayer({
       name: "nodes",
       data: nodeIds,
       ids: nodeIds,
@@ -6397,7 +6406,7 @@ export class Network extends BaseEngine {
       }
     }
     const wedgeCss = (k: number): string => (pieRGBA ? rgbaCss(pieRGBA, k) : DEFAULT_NODE_FILL);
-    this.registerLayer({
+    this.installLayer({
       name: this.PIE_LAYER,
       data: pieIds,
       ids: pieIds,
@@ -6468,7 +6477,7 @@ export class Network extends BaseEngine {
     const arrowLine = !isHalf && style.directed && style.linkStyle !== "half-arrow";
     const arrowBake = arrowLine && screen ? this.transform.k || 1 : 1;
     const filled = isHalf || arrowLine;
-    this.registerLayer({
+    this.installLayer({
       name: "links",
       data: seIds,
       ids: seIds,
@@ -6497,7 +6506,7 @@ export class Network extends BaseEngine {
     });
     // The arrows group stays registered (empty) for its canonical slot, as on the full-detail path: every link's
     // head is part of its own shape (#542).
-    this.registerLayer({ name: "arrows", data: [], ids: [], sizeMode: style.sizeMode, build: () => {} });
+    this.installLayer({ name: "arrows", data: [], ids: [], sizeMode: style.sizeMode, build: () => {} });
 
     // --- Module-boundary rings (#329), above the links and under the nodes (#471): the same ring-encoded
     // world circles as the WebGL lane (a screen-mode width baked at this zoom, re-baked at interaction end). ---
@@ -6507,7 +6516,7 @@ export class Network extends BaseEngine {
     this.drawnRings = rings && rings.count > 0 ? rings : null;
     this.drawnRingsTree = tree;
     const ringIds = rings ? Array.from(rings.ids) : [];
-    this.registerLayer({
+    this.installLayer({
       name: "module-boundaries",
       data: ringIds,
       ids: ringIds,
@@ -6532,7 +6541,7 @@ export class Network extends BaseEngine {
         })
       : null;
     const haloIds = halos ? Array.from(halos.ids) : [];
-    this.registerLayer({
+    this.installLayer({
       name: "node-halos",
       data: haloIds,
       ids: haloIds,
@@ -6560,7 +6569,7 @@ export class Network extends BaseEngine {
         })
       : null;
     const circleIds = circles ? Array.from(frontier) : [];
-    this.registerLayer({
+    this.installLayer({
       name: "nodes",
       data: circleIds,
       ids: circleIds,
@@ -6603,14 +6612,9 @@ export class Network extends BaseEngine {
     const lwSpec = this.styleOpts.linkWidth ?? DEFAULT_LINK_WIDTH;
     const linkWidthOf = resolveLinkWidthOf(lwSpec);
     const linkWidth = typeof lwSpec === "number" ? lwSpec : linkWidthOf(1) || DEFAULT_LINK_WIDTH;
-    // linkStroke: a single colour, or a (weight)=>colour scale. `linkColorOf` packs RGBA bytes for
-    // the WebGL lane; `linkStrokeOf` gives the CSS for the Scene path; `linkStroke` is representative.
+    // linkStroke: a single colour, or a (weight)=>colour scale. `linkColorOf` gives its RGBA bytes per weight.
     const lsSpec: LinkColorSpec = this.styleOpts.linkStroke ?? DEFAULT_LINK_STROKE;
-    const linkStrokeOf = resolveLinkStrokeOf(lsSpec);
-    const { colorOf: linkColorOf, stroke: linkStroke } = (this.linkColors ??= {
-      colorOf: resolveLinkColorOf(lsSpec),
-      stroke: typeof lsSpec === "string" ? lsSpec : linkStrokeOf(1),
-    });
+    const linkColorOf = (this.linkColorOf ??= resolveLinkColorOf(lsSpec));
     // nodeFill: a single colour, a per-node accessor, { by, scale } or { by: "module" } → packed RGBA (+ how
     // aggregates fill). In a state network, per level and kept across radius-only re-resolutions (#494).
     const { nodeFill, nodeColors, fillAggregate: nodeFillAggregate, modulePalette: nodeModulePalette } = this.resolvedFill(graph);
@@ -6631,9 +6635,8 @@ export class Network extends BaseEngine {
       nodeModulePalette,
       linkWidth,
       linkWidthOf,
-      linkStroke,
+      linkStroke: typeof lsSpec === "string" ? lsSpec : null,
       linkColorOf,
-      linkStrokeOf,
       linkStyle: this.styleOpts.linkStyle ?? "line",
       // Default arrow size derived from link width like the half-arrow tip (10·width^⅓): the triangle
       // is 2·size long, so size = 5·width^⅓ gives a head comparable to the half-arrow's and stays

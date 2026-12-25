@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { nodeCircles, linkLines, linkHeads, halfArrowLinks, networkLayers, networkLayersFromCache, noLodStyleCache, drawsLinks, pickNodes, resolveNodeRadii, resolveImportance, resolveLinkColorOf, resolveLinkStrokeOf, type ResolvedNetworkStyle } from "../glyphs.js";
+import { nodeCircles, linkLines, linkHeads, halfArrowLinks, networkLayers, networkLayersFromCache, noLodStyleCache, drawsLinks, pickNodes, resolveNodeRadii, resolveImportance, resolveLinkColorOf, resolveLinkStrokeOf, rgbaCss, type ResolvedNetworkStyle } from "../glyphs.js";
 import { buildGraph } from "../graph.js";
 import { LOOP_LEG, LOOP_SPREAD } from "../../core/loop-drop.js";
 import { scaleSqrt } from "d3-scale";
@@ -15,7 +15,6 @@ const style = (n: number): ResolvedNetworkStyle => ({
   linkWidthOf: () => 1,
   linkStroke: "#999999",
   linkColorOf: () => [153, 153, 153, 255],
-  linkStrokeOf: () => "#999999",
   linkStyle: "line",
   arrowSize: 3,
   directed: false,
@@ -59,6 +58,16 @@ describe("link colour {by,scale} parity", () => {
   it("still accepts a bare colour and a (weight)=>css function", () => {
     expect(resolveLinkStrokeOf("#abcdef")(99)).toBe("#abcdef");
     expect(resolveLinkStrokeOf((w) => (w > 1 ? "#111111" : "#eeeeee"))(2)).toBe("#111111");
+  });
+});
+
+describe("rgbaCss", () => {
+  it("parses back to the same bytes, low channels and every alpha included (#366)", () => {
+    for (let a = 1; a < 256; a++) {
+      const c = rgb(rgbaCss(Uint8Array.from([9, 9, 9, 9, 0, 7, 255, a]), 1));
+      expect([c.r, c.g, c.b, Math.round(c.opacity * 255)]).toEqual([0, 7, 255, a]);
+    }
+    expect(rgb(rgbaCss(Uint8Array.from([1, 2, 3, 0]), 0)).opacity).toBe(0);
   });
 });
 
