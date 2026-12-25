@@ -165,7 +165,7 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
         expect(lodCrowdingPasses - crowd0, "crowding passes during the drag frames").toBe(0);
         ev("pointerup", c + 25, c + 15);
         for (let f = 0; f < 95; f++) frames.flush();
-        expect(frames.pending(),"the force drag's rAF loop did not stop after its tail").toBe(0);
+        expect(frames.pending(), "the force drag's rAF loop did not stop after its tail").toBe(0);
         expect(lodCrowdingPasses - crowd0, "one crowding pass once the nodes came to rest").toBe(1);
       } finally {
         frames?.restore();

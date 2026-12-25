@@ -283,14 +283,14 @@ describe("lod({ source: 'spatial' }) (#343)", () => {
       const crowd0 = lodCrowdingPasses;
       const before = [g.positions[4]!, g.positions[5]!];
       for (let f = 0; f < 20; f++) frames.flush();
-      expect(g.positions[4]!== before[0] || g.positions[5] !== before[1], "the drag's reheat never ticked the layout").toBe(true);
+      expect(g.positions[4] !== before[0] || g.positions[5] !== before[1], "the drag's reheat never ticked the layout").toBe(true);
       expect(mortonTopologyBuilds - builds0, "spatial trees built during the drag frames").toBe(0);
       expect(lodStylePasses - styles0, "style passes during the drag frames").toBe(0);
       expect(lodCrowdingPasses - crowd0, "crowding passes during the drag frames (#426)").toBe(0);
       // Release: the cool-down tail still only refits; its last frame rebuilds the tree once.
       ev("pointerup", x0 + 25, y0 + 15);
       for (let f = 0; f < 95; f++) frames.flush();
-      expect(frames.pending(),"the force drag's rAF loop did not stop after its tail").toBe(0);
+      expect(frames.pending(), "the force drag's rAF loop did not stop after its tail").toBe(0);
       expect(mortonTopologyBuilds - builds0, "one rebuild once the nodes came to rest").toBe(1);
       expect(lodStylePasses - styles0).toBe(1);
       expect(lodCrowdingPasses - crowd0, "one crowding pass with the rebuild").toBe(1);

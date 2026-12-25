@@ -7,7 +7,7 @@ import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
 import { GlBufferSpy, perfHost } from "../../__tests__/engine-sweep.js";
 import type { ViewTransform } from "../../core/index.js";
 import { queueFrames, type FrameQueue } from "./_frame-queue.js";
-import { centredOn,collapsedGlyph, ringOnCentreLines, type Grab } from "./_ring-grab.js";
+import { centredOn, collapsedGlyph, ringOnCentreLines, type Grab } from "./_ring-grab.js";
 
 /**
  * ENGINE-level per-frame guard for a node-drag on a **nested** module map (docs/agents/performance.md — a drag
