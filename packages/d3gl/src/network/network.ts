@@ -6201,7 +6201,8 @@ export class Network extends BaseEngine {
   /**
    * Register the network as retained Scene layers (links under arrows under nodes) via the
    * PathContext glyph emitters. With `emit: false` the layers are registered empty — used to
-   * clear tessellated geometry when switching to the WebGL instanced lane.
+   * clear tessellated geometry when switching to the WebGL instanced lane. All layers reach the backend in
+   * one push, unpainted: {@link rebuild} paints the frame once, after its labels are placed (#360).
    */
   private registerNetworkScene(graph: NetworkGraph, style: ResolvedNetworkStyle, emit: boolean): void {
     // LOD on a vector backend (#138): draw the cut frontier as retained Scene layers instead of the full
@@ -6235,7 +6236,7 @@ export class Network extends BaseEngine {
     // re-bake when a gesture ends, as the screen-mode arrows do (D3): O(state nodes) beside the O(nodes + links)
     // emit that re-bake already pays. World mode needs nothing: syncBoth bakes the offsets into the positions (D4).
     const drawn = emit && style.nodeOffsets ? this.bakedBothGraph(graph, style.nodeOffsets) : graph;
-    this.registerLayer({
+    this.installLayer({
       name: this.CONTAINER_LAYER,
       data: containerIds,
       ids: containerIds,
@@ -6285,7 +6286,7 @@ export class Network extends BaseEngine {
     const arrowLine = !halfArrow && style.directed;
     const arrowBake = arrowLine && linkMode === "screen" ? this.transform.k || 1 : 1;
     const filled = halfArrow || arrowLine;
-    this.registerLayer({
+    this.installLayer({
       name: "links",
       data: edgeIds,
       ids: edgeIds,
@@ -6312,15 +6313,15 @@ export class Network extends BaseEngine {
       },
     });
     // The arrows group stays registered (empty) for its canonical slot: every link's head is part of its own shape (#542).
-    this.registerLayer({ name: "arrows", data: [], ids: [], sizeMode: linkMode, build: () => {} });
+    this.installLayer({ name: "arrows", data: [], ids: [], sizeMode: linkMode, build: () => {} });
     // Module-boundary rings (#329): only the LOD Scene path draws into it; registered empty here so the
     // slot exists in canonical order (above the links, under the nodes, #471) whichever path registers first.
-    this.registerLayer({ name: "module-boundaries", data: [], ids: [], sizeMode: "world", build: () => {} });
+    this.installLayer({ name: "module-boundaries", data: [], ids: [], sizeMode: "world", build: () => {} });
     // Aggregate-outline halo ring: only the LOD Scene path ({@link registerLODScene}) draws into it,
     // but it's registered empty here too so the layer slot exists in canonical order (links < arrows <
     // module-boundaries < node-halos < nodes) — so a backend switch / LOD toggle re-registers into the same
     // slot and the ring never lingers above the nodes nor draws on a full-graph view.
-    this.registerLayer({ name: "node-halos", data: [], ids: [], sizeMode: style.sizeMode, build: () => {} });
+    this.installLayer({ name: "node-halos", data: [], ids: [], sizeMode: style.sizeMode, build: () => {} });
     // Per-node fill: a single colour, or the per-node accessor (categorical module colours, #104 rework).
     const fillSpec = this.styleOpts.nodeFill;
     const nodeColors = style.nodeColors;
@@ -6363,7 +6364,7 @@ export class Network extends BaseEngine {
       : cb
         ? Float32Array.from(style.nodeRadii, (r) => Math.max(0, r - Math.min(r, cb.width)))
         : style.nodeRadii;
-    this.registerLayer({
+    this.installLayer({
       name: "nodes",
       data: nodeIds,
       ids: nodeIds,
@@ -6397,7 +6398,7 @@ export class Network extends BaseEngine {
       }
     }
     const wedgeCss = (k: number): string => (pieRGBA ? rgbaCss(pieRGBA, k) : DEFAULT_NODE_FILL);
-    this.registerLayer({
+    this.installLayer({
       name: this.PIE_LAYER,
       data: pieIds,
       ids: pieIds,
@@ -6414,6 +6415,7 @@ export class Network extends BaseEngine {
         else tracePieWedges(g, wedges, graph.positions, innerRadii, screen);
       },
     });
+    this.pushScene();
   }
 
   /**
@@ -6468,7 +6470,7 @@ export class Network extends BaseEngine {
     const arrowLine = !isHalf && style.directed && style.linkStyle !== "half-arrow";
     const arrowBake = arrowLine && screen ? this.transform.k || 1 : 1;
     const filled = isHalf || arrowLine;
-    this.registerLayer({
+    this.installLayer({
       name: "links",
       data: seIds,
       ids: seIds,
@@ -6497,7 +6499,7 @@ export class Network extends BaseEngine {
     });
     // The arrows group stays registered (empty) for its canonical slot, as on the full-detail path: every link's
     // head is part of its own shape (#542).
-    this.registerLayer({ name: "arrows", data: [], ids: [], sizeMode: style.sizeMode, build: () => {} });
+    this.installLayer({ name: "arrows", data: [], ids: [], sizeMode: style.sizeMode, build: () => {} });
 
     // --- Module-boundary rings (#329), above the links and under the nodes (#471): the same ring-encoded
     // world circles as the WebGL lane (a screen-mode width baked at this zoom, re-baked at interaction end). ---
@@ -6507,7 +6509,7 @@ export class Network extends BaseEngine {
     this.drawnRings = rings && rings.count > 0 ? rings : null;
     this.drawnRingsTree = tree;
     const ringIds = rings ? Array.from(rings.ids) : [];
-    this.registerLayer({
+    this.installLayer({
       name: "module-boundaries",
       data: ringIds,
       ids: ringIds,
@@ -6532,7 +6534,7 @@ export class Network extends BaseEngine {
         })
       : null;
     const haloIds = halos ? Array.from(halos.ids) : [];
-    this.registerLayer({
+    this.installLayer({
       name: "node-halos",
       data: haloIds,
       ids: haloIds,
@@ -6560,7 +6562,7 @@ export class Network extends BaseEngine {
         })
       : null;
     const circleIds = circles ? Array.from(frontier) : [];
-    this.registerLayer({
+    this.installLayer({
       name: "nodes",
       data: circleIds,
       ids: circleIds,
@@ -6572,6 +6574,7 @@ export class Network extends BaseEngine {
         if (circles) traceFrontierGlyphs(g, circles, frontier);
       },
     });
+    this.pushScene();
   }
 
   /** The `interactive()` options for the Canvas/SVG Scene's node layer, where no lane carries them: a click selects

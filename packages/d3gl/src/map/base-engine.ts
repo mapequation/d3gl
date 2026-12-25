@@ -936,17 +936,24 @@ export abstract class BaseEngine {
    *  drawn as pixel offsets, so they bake at a pixel tolerance rather than {@link curveTolerance}.
    *  Derived from the spec's own `sizeMode` — the same field every push hands the backend — so the
    *  bake and the draw can't disagree: a spec's sizeMode never changes after registration, and a
-   *  new one arrives as a new spec through {@link registerLayer}, which rebuilds the group. */
+   *  new one arrives as a new spec through {@link installLayer}, which rebuilds the group. */
   private groupOptions(spec: LayerSpec): GroupOptions {
     return { anchoredTolerance: anchoredCurveTolerance(this.curveTolerance, spec.sizeMode === "screen") };
   }
 
-  /** Register/replace a layer: build its Scene group, apply accessors, index, push.
+  /** Register/replace a layer and draw it: {@link installLayer}, then one push and repaint of every layer. */
+  protected registerLayer<D>(spec: LayerSpec<D>): void {
+    this.installLayer(spec);
+    this.pushLayers();
+  }
+
+  /** Install/replace a layer in the retained state: build its Scene group, apply accessors, index. The
+   *  backend sees it at the next {@link pushScene}, so several layers installed together cost one push (#360).
    *  The generic overload is the typed→erased seam: engines construct a `LayerSpec<D>` with
    *  their concrete datum; storage is datum-erased (`LayerSpec<unknown>`) because the engine
    *  only ever pairs `spec.data[i]` with the same spec's accessors — it never inspects a datum. */
-  protected registerLayer<D>(spec: LayerSpec<D>): void;
-  protected registerLayer(spec: LayerSpec): void {
+  protected installLayer<D>(spec: LayerSpec<D>): void;
+  protected installLayer(spec: LayerSpec): void {
     if (spec.name.endsWith(HIGHLIGHT_SUFFIX)) throw new Error(`layer name suffix "${HIGHLIGHT_SUFFIX}" is reserved`);
     this.scene.group(spec.name, spec.build, this.groupOptions(spec));
     this.applyAccessors(spec);
@@ -974,7 +981,6 @@ export abstract class BaseEngine {
     if (spec.hover || spec.tooltip) this.attachPointer();
     // Attach pointer down/up when the layer is selectable (idempotent via same ref).
     if (spec.selectable) this.attachSelectPointer();
-    this.pushLayers();
   }
 
   /** Remove a Scene layer entirely: drop its spec, indexes, interaction state, and Scene group, then
@@ -2727,7 +2733,9 @@ export abstract class BaseEngine {
   private renderSpecs(): LayerSpec[] {
     return this.specs.filter((s) => !(this.interacting && s.hideOnInteraction));
   }
-  private pushLayers(): void {
+  /** Hand the live backend every layer at the current view WITHOUT painting: for a caller that goes on to
+   *  {@link render} the frame itself. Returns false when the push is withheld from the placeholder canvas. */
+  protected pushScene(): boolean {
     // Apply declutter to the Scene flags BEFORE the upload, so the first draw is already
     // decluttered (setTransform's per-zoom pass otherwise wouldn't run until the first gesture).
     // Runs even when the push below is withheld: the flags are Scene state the incoming WebGL
@@ -2736,9 +2744,14 @@ export abstract class BaseEngine {
     // #273: a large scene is not worth pushing to `"auto"`'s throwaway placeholder canvas —
     // `pushRenderLayers()` alone materializes one DrawableVector per drawable, and the paint that
     // follows is discarded by the WebGL install ~100-200 ms later.
-    if (this.skipPlaceholderPaint()) return;
+    if (this.skipPlaceholderPaint()) return false;
     if (this.handle) this.pushRenderLayers(this.handle.backend);
     this.handle?.backend.setTransform(this.transform);
+    return true;
+  }
+  /** Push every layer and repaint: {@link pushScene}, then the retained and the pass-through layers. */
+  private pushLayers(): void {
+    if (!this.pushScene()) return;
     this.render();
     // render() above clears the canvas and redraws ONLY the retained layers — it has no
     // pass-through point data, so any pass-through pixels are wiped. Repaint the PT layers
