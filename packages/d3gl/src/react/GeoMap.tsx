@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import type { GeoProjection } from "d3-geo";
-import { geoMap, type GeoMap as Engine, type BackendType, type HoverHit } from "../map/index.js";
+import { geoMap, type GeoMap as Engine, type BackendType, type BaseEngineOptions, type HoverHit } from "../map/index.js";
 import type { ViewTransform } from "../core/index.js";
 import { hostSizeStyle, isFixedSize } from "./host-style.js";
 
@@ -18,12 +18,14 @@ export interface GeoMapProps {
   transform?: ViewTransform;
   onReady?: (map: Engine) => void;
   onHover?: (hit: HoverHit | null, ev: PointerEvent) => void;
+  /** The engine option {@link BaseEngineOptions.onContextUnrestored}; the latest callback is the one called. */
+  onContextUnrestored?: BaseEngineOptions["onContextUnrestored"];
   className?: string;
   style?: CSSProperties;
 }
 
 export function GeoMap(props: GeoMapProps): React.ReactElement {
-  const { width, height, aspectRatio, projection, backend, transform, onReady, onHover, className, style } = props;
+  const { width, height, aspectRatio, projection, backend, transform, onReady, onHover, onContextUnrestored, className, style } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<Engine | null>(null);
   // The backend the engine was created with; the backend effect skips switching
@@ -34,12 +36,18 @@ export function GeoMap(props: GeoMapProps): React.ReactElement {
   // `fitProjection(...)` inline) does NOT recreate the engine and lose the current zoom/pan.
   const projectionRef = useRef(projection);
   projectionRef.current = projection;
+  // Read when the engine calls it, so a new callback on a re-render needs no new engine.
+  const onContextUnrestoredRef = useRef(onContextUnrestored);
+  onContextUnrestoredRef.current = onContextUnrestored;
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     createdBackend.current = backend ?? "webgl";
-    const map = geoMap(host, { width, height, aspectRatio, projection: projectionRef.current, backend: createdBackend.current });
+    const map = geoMap(host, {
+      width, height, aspectRatio, projection: projectionRef.current, backend: createdBackend.current,
+      onContextUnrestored: () => onContextUnrestoredRef.current?.(),
+    });
     mapRef.current = map;
     if (onHover) map.on("hover", onHover);
     let cancelled = false;

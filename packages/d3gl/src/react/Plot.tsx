@@ -4,6 +4,7 @@ import {
   plot,
   type Plot as Engine,
   type BackendType,
+  type BaseEngineOptions,
   type PlotLayerOptions,
   type PlotPointOptions,
 } from "../map/index.js";
@@ -59,6 +60,8 @@ export interface PlotProps {
   onTransform?: (t: { k: number; x: number; y: number }) => void;
   /** Called once the engine is built, its layers applied, and the first frame drawn. */
   onReady?: (engine: Engine) => void;
+  /** The engine option {@link BaseEngineOptions.onContextUnrestored}; the latest callback is the one called. */
+  onContextUnrestored?: BaseEngineOptions["onContextUnrestored"];
   className?: string;
   style?: CSSProperties;
   children?: ReactNode;
@@ -110,7 +113,7 @@ function applySpecs(engine: Engine, specs: ChildSpec[]): void {
  * ```
  */
 export function Plot(props: PlotProps): ReactElement {
-  const { width, height, aspectRatio, backend, zoom, onTransform, onReady, className, style, children } = props;
+  const { width, height, aspectRatio, backend, zoom, onTransform, onReady, onContextUnrestored, className, style, children } = props;
   const hostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<Engine | null>(null);
   // The backend the engine was created with; the [backend] effect skips the no-op
@@ -126,12 +129,18 @@ export function Plot(props: PlotProps): ReactElement {
   onTransformRef.current = onTransform;
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
+  // Read when the engine calls it, so a new callback on a re-render needs no new engine.
+  const onContextUnrestoredRef = useRef(onContextUnrestored);
+  onContextUnrestoredRef.current = onContextUnrestored;
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     createdBackend.current = backend ?? "webgl";
-    const engine = plot(host, { width, height, aspectRatio, backend: createdBackend.current });
+    const engine = plot(host, {
+      width, height, aspectRatio, backend: createdBackend.current,
+      onContextUnrestored: () => onContextUnrestoredRef.current?.(),
+    });
     engineRef.current = engine;
     let cancelled = false;
     engine.whenReady().then(() => {
