@@ -359,54 +359,59 @@ export function flattenHierarchyToTopology(hierarchy: Hierarchy, leafCount: numb
  * An **ancestor-aware "is selected"** predicate over a tree's parent pointers (#162): node `g` counts
  * as selected if it OR any ancestor satisfies `isSelected`. Lets a selected aggregate keep its expanding
  * children highlighted as you zoom in, while the selection set itself stays literal (just the aggregate
- * id). Memoised with path-compression — each node's whole ancestor chain is cached on first walk — so
- * applying it across a frontier is O(frontier · depth) worst case but amortises toward O(frontier) as
- * chains overlap, and is independent of the leaf count. `parent[g] < 0` marks a root.
+ * id). `parent[g] < 0` marks a root.
+ *
+ * Each answer is kept in `flags`, one byte per tree node (#540), for the node and every ancestor it walked:
+ * a node is walked once per selection, and read as one byte from then on, by every caller and frame that
+ * shares the array. The answers hold for one selection on one tree; {@link markHolders} clears them for the next.
  */
-export function ancestorAwareSelected(parent: Int32Array, isSelected: (g: number) => boolean): (g: number) => boolean {
-  const memo = new Map<number, boolean>();
+export function ancestorAwareSelected(parent: Int32Array, isSelected: (g: number) => boolean, flags: Uint8Array): (g: number) => boolean {
   return (g: number): boolean => {
-    const seen = memo.get(g);
-    if (seen !== undefined) return seen;
-    const path: number[] = [];
-    let cur = g;
-    let result = false;
+    let answer = (flags[g] ?? 0) & (UNDER_SELECTED | NOT_UNDER_SELECTED);
+    if (answer !== 0) return answer === UNDER_SELECTED;
+    let top = g; // the last node walked: one with an answer, a selected one, or a root
     for (;;) {
-      if (isSelected(cur)) { result = true; break; }
-      const cached = memo.get(cur);
-      if (cached !== undefined) { result = cached; break; }
-      const par = parent[cur];
-      if (par === undefined || par < 0) break; // reached a root with no selected ancestor
-      path.push(cur);
-      cur = par;
+      answer = isSelected(top) ? UNDER_SELECTED : (flags[top] ?? 0) & (UNDER_SELECTED | NOT_UNDER_SELECTED);
+      if (answer !== 0) break;
+      const up = parent[top] ?? -1;
+      if (up < 0) { answer = NOT_UNDER_SELECTED; break; }
+      top = up;
     }
-    memo.set(g, result);
-    for (const p of path) memo.set(p, result);
-    return result;
+    // The same chain again, to keep the answer: no path array.
+    for (let n = g; n !== top; n = parent[n] ?? top) flags[n] = (flags[n] ?? 0) | answer;
+    flags[top] = (flags[top] ?? 0) | answer;
+    return answer === UNDER_SELECTED;
   };
 }
 
+/** The bits of a selection's per-node flags: the node holds a selected node ({@link markHolders}). */
+export const HOLDS_SELECTED = 1;
+/** {@link ancestorAwareSelected}'s answer for a node, once asked: itself or an ancestor selected, or neither. */
+const UNDER_SELECTED = 2;
+const NOT_UNDER_SELECTED = 4;
+
 /**
- * Mark the **holders** of a selection (#538): every strict ancestor of a selected tree node, so a cut that
- * draws a module in place of the selected node it holds can still show the selection there — the upward
- * twin of {@link ancestorAwareSelected}. Sets `flags[h] = 1` for each holder and lists it in `marked`, after
- * clearing the previous call's marks through that list (never the whole array). Each selected node climbs
- * its parent chain only until it meets a holder already marked, whose own ancestors are marked too, so the
- * call is O(selected + holders) — at most O(tree size), independent of the frontier. Ids that are not tree
- * nodes are skipped. `flags` must hold at least `parent.length` entries, all zero outside `marked`.
+ * Start the `flags` of a new selection by marking its **holders** (#538): every strict ancestor of a selected
+ * tree node, so a cut that draws a module in place of the selected node it holds can still show the selection
+ * there — the upward twin of {@link ancestorAwareSelected}, whose answers share the array. Clears the tree's
+ * flags (a one-byte-per-node fill: 11 µs at 1M nodes), then sets {@link HOLDS_SELECTED} on each holder, and
+ * returns how many there are. Each selected node climbs its parent chain only until it meets a holder already
+ * marked, whose own ancestors are marked too, so the marking is O(selected + holders), independent of the
+ * frontier. Ids that are not tree nodes are skipped. `flags` must hold at least `parent.length` entries.
  */
-export function markHolders(parent: Int32Array, selected: Iterable<string | number>, flags: Uint8Array, marked: number[]): void {
-  for (const h of marked) flags[h] = 0;
-  marked.length = 0;
+export function markHolders(parent: Int32Array, selected: Iterable<string | number>, flags: Uint8Array): number {
+  flags.fill(0, 0, parent.length);
+  let holders = 0;
   for (const id of selected) {
     if (typeof id !== "number") continue;
     let p = parent[id] ?? -1;
     while (p >= 0 && flags[p] === 0) {
-      flags[p] = 1;
-      marked.push(p);
+      flags[p] = HOLDS_SELECTED;
+      holders++;
       p = parent[p] ?? -1;
     }
   }
+  return holders;
 }
 
 /**

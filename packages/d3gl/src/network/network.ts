@@ -5,7 +5,7 @@ import { networkLayers, networkLayersFromCache, noLodStyleCache, drawsLinks, fro
 import { rgb } from "d3-color";
 import { DRAG_HEAT, ForceLayout, hasLayout, seedPositions, type ForceParams } from "./force.js";
 import { multilevelLayout, type CoarsenOptions } from "./coarsen.js";
-import { buildLODTree, buildMortonLODTree, mortonRootBox, makeMortonScratch, makeLODBoundsScratch, makeLODCrowdingScratch, findMortonCell, computeLODCrowding, computeLODGeometry, computeLODPositions, computeLODStyle, crowdingOptionsOf, lodSpacing, lodTreeFromTopology, updateLODPositionsForLeaves, cut, makeCutScratch, makeCutBoundaries, declutterFrontier, makeDeclutterFrontierScratch, pickFrontier, regionFrontier, visibleWorldRect, leavesUnder, ancestorAwareSelected, markHolders, type BoundaryDiscs, type CutBoundaries, type FillAggregate, type LODTree, type MortonBox, type SpatialLODOptions } from "./lod.js";
+import { buildLODTree, buildMortonLODTree, mortonRootBox, makeMortonScratch, makeLODBoundsScratch, makeLODCrowdingScratch, findMortonCell, HOLDS_SELECTED, computeLODCrowding, computeLODGeometry, computeLODPositions, computeLODStyle, crowdingOptionsOf, lodSpacing, lodTreeFromTopology, updateLODPositionsForLeaves, cut, makeCutScratch, makeCutBoundaries, declutterFrontier, makeDeclutterFrontierScratch, pickFrontier, regionFrontier, visibleWorldRect, leavesUnder, ancestorAwareSelected, markHolders, type BoundaryDiscs, type CutBoundaries, type FillAggregate, type LODTree, type MortonBox, type SpatialLODOptions } from "./lod.js";
 import { DEFAULT_LABEL_TEXT, resolveLabelText, type LabelAnchor, type LabelHalo, type LabelStyle } from "../labels/label-layer.js";
 import { TextMeasurer, canvasFont } from "../labels/measure.js";
 import { buildModuleLODTree, checkModuleLinks, flattenModuleLinks, flattenModuleRecords, moduleRecordIndex, type ModuleLink, type ModuleNode } from "./modules.js";
@@ -1471,10 +1471,19 @@ export class Network extends BaseEngine {
    *  LOD tree carries no `parent` (coarsening/spatial). Keyed by tree identity; see {@link treeParent}. */
   private derivedParentFor: LODTree | null = null;
   private derivedParent: Int32Array | null = null;
-  /** The holders of the node selection on the LOD tree (#538, {@link markHolders}): rebuilt when the
-   *  selection or the tree changes ({@link holdersOf}), never per frame. `flags` only grows, and a rebuild
-   *  clears just the previous marks. `builds` counts the rebuilds, for {@link holderStats}. */
-  private readonly holders = { tree: null as LODTree | null, sel: null as ReadonlySet<string | number> | null, stale: true, flags: new Uint8Array(0), marked: [] as number[], builds: 0 };
+  /** How the node selection shows on the LOD tree ({@link selectionOn}): one byte per tree node (`flags`, which
+   *  only grows), started over when the selection or the tree changes, never per frame. `stale` says the set was
+   *  changed in place. `builds` and `holders` (how many nodes hold a selected one) are for {@link holderStats}. */
+  private readonly selectionMarks = {
+    tree: null as LODTree | null,
+    sel: null as ReadonlySet<string | number> | null,
+    stale: true,
+    flags: new Uint8Array(0),
+    isSel: (_g: number): boolean => false,
+    holds: (_g: number): boolean => false,
+    holders: 0,
+    builds: 0,
+  };
   /** Frontier label options (#105 N7b); null until {@link labels} is enabled. The overlay itself
    *  ({@link BaseEngine.labelLayer}), its placement/routing, and the export-anchor retention for the
    *  WebGL export-only text stash (#219) all live in the base (shared with plot/geo labels, #223). */
@@ -4221,7 +4230,7 @@ export class Network extends BaseEngine {
    * Introspection for debugging and tests: a zoom sweep under an unchanged selection leaves `builds` as it was.
    */
   get holderStats(): { builds: number; holders: number } {
-    return { builds: this.holders.builds, holders: this.holders.marked.length };
+    return { builds: this.selectionMarks.builds, holders: this.selectionMarks.holders };
   }
 
   /**
@@ -4710,12 +4719,11 @@ export class Network extends BaseEngine {
         const remove = this.removeIds(this.NODE_LAYER); // subtract-marquee preview (#140) — ring these yellow
         // Selected vs hover-only colour: ancestor-aware under LOD, so an expanded selected aggregate's
         // children ring in the selection colour too (#162) — matching the kept-link/dim highlight.
-        const isSel = lod && this.lodTree && selected?.size ? this.makeSelectedPredicate(this.lodTree, selected) : null;
-        const selColored = (g: number): boolean => (isSel ? isSel(g) : !!selected?.has(g));
+        const marks = lod && this.lodTree ? this.selectionOn(this.lodTree) : null;
+        const selColored = (g: number): boolean => (marks ? marks.isSel(g) : !!selected?.has(g));
         const hovered = this.hoveredIds(this.NODE_LAYER);
         // A glyph ringed only because it holds a selected node (#538) takes the faint ring.
-        const held = isSel && this.lodTree && selected ? this.holdersOf(this.lodTree, selected) : null;
-        const faint = held ? (g: number): boolean => held[g] === 1 && !selColored(g) && !hovered?.has(g) : undefined;
+        const faint = marks ? (g: number): boolean => marks.holds(g) && !selColored(g) && !hovered?.has(g) : undefined;
         const ringed = ringCircles(visible, centerOf, radiusOf, selColored, colors, remove ? (g) => remove.has(g) : undefined, faint);
         const glyphRings: InstancedLayer = { name: ringName, primitive: "circles", sizeMode, circles: offsets ? { ...ringed, offsets: offsetsAt(visible, offsets) } : ringed };
         room.ring = roomAfter(glyphRings.circles.count, room.ring);
@@ -4743,11 +4751,10 @@ export class Network extends BaseEngine {
     const sel = this.selectedIds(this.NODE_LAYER);
     const hov = this.hoveredIds(this.NODE_LAYER);
     if (lod && source && this.lodTree) {
-      const isSel = sel && sel.size ? this.makeSelectedPredicate(this.lodTree, sel) : null;
-      const held = sel && sel.size ? this.holdersOf(this.lodTree, sel) : null;
+      const marks = this.selectionOn(this.lodTree);
       const vis = source.visible;
       const out: number[] = [];
-      for (let i = 0; i < vis.length; i++) { const g = vis[i]!; if ((isSel && isSel(g)) || held?.[g] === 1 || hov?.has(g)) out.push(g); }
+      for (let i = 0; i < vis.length; i++) { const g = vis[i]!; if (marks?.isSel(g) || marks?.holds(g) || hov?.has(g)) out.push(g); }
       return out.length ? Uint32Array.from(out) : EMPTY_VISIBLE;
     }
     const ids = new Set<number>();
@@ -4896,8 +4903,9 @@ export class Network extends BaseEngine {
     return out;
   }
 
-  /** Drop the cached no-LOD `selected` flag columns (#240) — the selection they encode changed, so the
-   *  next {@link noLodSelectedFor} builds fresh arrays (new references ⇒ the renderer uploads them). */
+  /** Drop the cached `selected` flags (#240) — the selection they encode changed, so the next
+   *  {@link noLodSelectedFor} builds fresh arrays (new references ⇒ the renderer uploads them), and the next
+   *  {@link selectionOn} starts the LOD tree's flags over. */
   private invalidateNoLodSelected(): void {
     this.noLodSelectedNodes = null;
     this.noLodSelectedLinks = null;
@@ -4905,6 +4913,7 @@ export class Network extends BaseEngine {
     this.noLodSelectedPie = null;
     this.containerSelected = null;
     this.leafLinkSelected = null;
+    this.selectionMarks.stale = true;
   }
 
   /** Shader-highlight columns for the emitted LOD super-edges (#162): `groups` = source tree-node,
@@ -4937,8 +4946,7 @@ export class Network extends BaseEngine {
    *  current frontier, O(visible); {@link onInstancedLaneEmitted} re-applies uniforms); no-LOD refreshes
    *  the `selected` flag buffers in place — neither rebuilds the full geometry on a click. */
   protected override onLaneSelectionChanged(_layer: string): void {
-    this.invalidateNoLodSelected(); // #240: the cached flag columns encode the OLD selection
-    this.holders.stale = true; // #538: and so do the holders (a click toggles the set in place)
+    this.invalidateNoLodSelected(); // #240: the cached flags encode the OLD selection (a click toggles the set in place)
     if (this.lodReady() && this.lodTree) this.emitInstancedLane(this.NET_LANE);
     else this.pushLaneHighlight((layer) => this.noLodSelectedFor(layer));
     this.emitInstancedLane(this.NET_HL_LANE);
@@ -4950,31 +4958,30 @@ export class Network extends BaseEngine {
     if (name === this.NET_LANE) this.pushLaneHighlight();
   }
 
-  /** Ancestor-aware "is this frontier node selected" predicate over the LOD tree (#162) — a node counts
-   *  if it OR any ancestor is in `sel`, so a selected module's expanding children stay highlighted while
-   *  the selection set stays literal. Delegates to the pure {@link ancestorAwareSelected} (tested for the
-   *  O(frontier·depth) bound), with parent pointers from {@link treeParent}. */
-  private makeSelectedPredicate(tree: LODTree, sel: ReadonlySet<string | number>): (g: number) => boolean {
-    return ancestorAwareSelected(this.treeParent(tree), (g) => sel.has(g));
-  }
-
-  /** Holder flags of `sel` on `tree` (#538): `flags[g] === 1` when a selected node is collapsed into tree node
-   *  `g`. Marked by the pure {@link markHolders} in O(selected + holders) when the selection or the tree has
-   *  changed since the last call, so the per-frame callers read one byte per frontier glyph. */
-  private holdersOf(tree: LODTree, sel: ReadonlySet<string | number>): Uint8Array {
-    const h = this.holders;
-    if (h.stale || h.tree !== tree || h.sel !== sel) {
-      if (h.flags.length < tree.size) {
-        h.flags = new Uint8Array(tree.size);
-        h.marked.length = 0;
-      }
-      markHolders(this.treeParent(tree), sel, h.flags, h.marked);
-      h.tree = tree;
-      h.sel = sel;
-      h.stale = false;
-      h.builds++;
+  /**
+   * How the node selection shows on `tree`, or null with nothing selected. `isSel(g)`: `g` or an ancestor is
+   * selected (#162, {@link ancestorAwareSelected}), so a selected module's expanding children stay highlighted
+   * while the selection set stays literal. `holds(g)`: a selected node is collapsed into `g` (#538,
+   * {@link markHolders}). Both read one byte per glyph from flags that are started over when the selection or
+   * the tree has changed since the last call and kept across frames otherwise (#540).
+   */
+  private selectionOn(tree: LODTree): { isSel: (g: number) => boolean; holds: (g: number) => boolean } | null {
+    const sel = this.selectedIds(this.NODE_LAYER);
+    if (!sel?.size) return null;
+    const m = this.selectionMarks;
+    if (m.stale || m.tree !== tree || m.sel !== sel) {
+      if (m.flags.length < tree.size) m.flags = new Uint8Array(tree.size);
+      const { flags } = m;
+      const parent = this.treeParent(tree);
+      m.holders = markHolders(parent, sel, flags);
+      m.isSel = ancestorAwareSelected(parent, (g) => sel.has(g), flags);
+      m.holds = (g) => ((flags[g] ?? 0) & HOLDS_SELECTED) !== 0;
+      m.tree = tree;
+      m.sel = sel;
+      m.stale = false;
+      m.builds++;
     }
-    return h.flags;
+    return m;
   }
 
   /** Parent-pointer array for the LOD tree: the tree's own `parent` (provided-module trees) or one
@@ -5802,7 +5809,8 @@ export class Network extends BaseEngine {
     // restyle never rebuilds this geometry. Bake only the `selected` flag (ancestor-aware, so an expanded
     // selected aggregate's children count) + the group ids the shader matches against the hovered id.
     const sel = this.selectedIds(this.NODE_LAYER);
-    const isSel = sel && sel.size ? this.makeSelectedPredicate(tree, sel) : null;
+    const marks = this.selectionOn(tree);
+    const isSel = marks?.isSel ?? null;
     // Super-edges first (drawn under the nodes), among the visible frontier only. Skipped whole when
     // the style draws no links (#157: linkStyle "none" / a constant linkWidth 0 / an edgeless graph) —
     // the gather, the highlight columns and the GPU upload are all avoided, not hidden.
@@ -5916,12 +5924,11 @@ export class Network extends BaseEngine {
     // while the link flags above stay the selected nodes' own). The shader dims non-highlighted + keeps
     // selected/hovered from these + the lane uniforms, so a hover/selection never rebuilds these buffers.
     circles.groups = this.lodColumns.float32("nodes.groups", Float32Array.from(frontier));
-    if (isSel) {
-      const held = sel ? this.holdersOf(tree, sel) : null;
+    if (marks) {
       const s = new Uint8Array(frontier.length);
       for (let i = 0; i < frontier.length; i++) {
         const g = frontier[i]!;
-        s[i] = isSel(g) || held?.[g] === 1 ? 1 : 0;
+        s[i] = marks.isSel(g) || marks.holds(g) ? 1 : 0;
       }
       circles.selected = this.lodColumns.uint8("nodes.selected", s);
     }
@@ -6818,8 +6825,12 @@ export class Network extends BaseEngine {
    * after an `"auto"` upgrade), else the CPU worker — with its remaining ticks and heat, or idle (alive for a
    * drag) if it had settled. The handle stays the same, so a drag in progress and the settle handler keep
    * working. A worker layout is not bound to a device and keeps running.
+   *
+   * The cached selection flags go too (#540): on Canvas and SVG a click toggles the selection set in place and no
+   * lane hears it, so the lane a later WebGL backend registers must not read flags cached before.
    */
   protected override onBeforeBackendSwap(): void {
+    this.invalidateNoLodSelected();
     const device = (): Promise<import("@luma.gl/core").Device | null> => this.whenBackendSettled().then(() => this.gpuDevice());
     this.layoutHandle?.moveDevice?.(device());
     // A state network's parked layout (#495) runs on the same device: it moves too, and stays idle for a drag.

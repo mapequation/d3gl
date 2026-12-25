@@ -75,17 +75,18 @@ function parentOf(tree: LODTree): Int32Array {
 
 /** One per-frame compute at transform `t` with the #162 dim applied for `sel`, mirroring `frontierLayers`
  *  exactly — including the **ancestor-aware** keep (a selected aggregate's children count). `steps` counts
- *  the ancestor-walk iterations so the test can bound them to O(frontier·depth), independent of N. */
-function frameWithDim(tree: LODTree, t: LODTransform, sel: Set<number>, parent: Int32Array): { frontier: number; links: number; nodeKeepCalls: number; linkKeepCalls: number; steps: number } {
+ *  the ancestor-walk iterations so the test can bound them to O(frontier·depth), independent of N; `flags`
+ *  keeps the walks' answers across the frames of one selection, as the engine does (#540). */
+function frameWithDim(tree: LODTree, t: LODTransform, sel: Set<number>, parent: Int32Array, flags: Uint8Array): { frontier: number; links: number; nodeKeepCalls: number; linkKeepCalls: number; steps: number } {
   const raw = cut(tree, t, W, H, { expandPx: 48, maxAggregateRadius: 26 });
   const frontier = declutterFrontier(tree, raw, t, W, H, { screenSized: false, k: t.k, maxAggregateRadius: 26 });
   const view = visibleWorldRect(t, W, H);
   const { lines, ids } = superEdges(tree, frontier, SE_STYLE, view);
   const circles = frontierCircles(tree, frontier, FC_STYLE);
 
-  // Ancestor-aware "is selected", as the engine builds it per emit (counts its walk steps).
+  // Ancestor-aware "is selected", as the engine reads it per emit (counts its walk steps).
   let steps = 0;
-  const isSel = ancestorAwareSelected(parent, (g) => { steps++; return sel.has(g); });
+  const isSel = ancestorAwareSelected(parent, (g) => { steps++; return sel.has(g); }, flags);
   // The dim, exactly as frontierLayers applies it (others-opacity 0.3, kept = ancestor-aware selection):
   let nodeKeepCalls = 0;
   let linkKeepCalls = 0;
@@ -119,10 +120,13 @@ describe("#162 others-dim per-frame cost (LOD node lane)", () => {
       // Warm + timed: take the min of a few runs to shed scheduler noise.
       let best = Infinity;
       let r = { frontier: 0, links: 0, nodeKeepCalls: 0, linkKeepCalls: 0, steps: 0 };
+      const flags = new Uint8Array(tree.size);
+      let firstSteps = 0;
       for (let rep = 0; rep < 3; rep++) {
         const t0 = performance.now();
-        r = frameWithDim(tree, t, sel, parent);
+        r = frameWithDim(tree, t, sel, parent, flags);
         best = Math.min(best, performance.now() - t0);
+        if (rep === 0) firstSteps = r.steps;
       }
       // Signature: the keep predicate runs once per VISIBLE instance, never N times.
       expect(r.nodeKeepCalls).toBe(r.frontier);
@@ -131,7 +135,10 @@ describe("#162 others-dim per-frame cost (LOD node lane)", () => {
       // steps stay proportional to the visible work × tree depth, with memo + path-compression collapsing
       // shared chains. (`nodeKeepCalls + 2·linkKeepCalls` is the number of isSel() applications this frame.)
       const applications = r.nodeKeepCalls + 2 * r.linkKeepCalls;
-      expect(r.steps).toBeLessThanOrEqual(applications * (tree.levelCount + 2));
+      expect(firstSteps).toBeGreaterThan(0);
+      expect(firstSteps).toBeLessThanOrEqual(applications * (tree.levelCount + 2));
+      // Walked once per selection: a later frame over the same glyphs reads the kept answers (#540).
+      expect(r.steps).toBe(0);
       maxFrontier = Math.max(maxFrontier, r.frontier);
       worstMs = Math.max(worstMs, best);
     }

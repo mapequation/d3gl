@@ -564,6 +564,51 @@ describe("network shader highlight: selection.others dim + outgoing links (#162)
     net.destroy();
   });
 
+  it("#540 the LOD selection flags follow a click that toggles the set, on WebGL and across a stay on canvas", async () => {
+    const h = host();
+    const net = network(h, { width: 200, height: 200 });
+    await net.whenReady();
+    // The #538 fixture: two modules of two nodes, each one glyph at k=1.
+    const g = buildGraph({ nodeCount: 4, source: [0, 2, 1], target: [1, 3, 2], directed: true });
+    const modules = [{ id: 0, path: [1, 1] }, { id: 1, path: [1, 2] }, { id: 2, path: [2, 1] }, { id: 3, path: [2, 2] }];
+    net.data(g).style({ directed: true, nodeRadius: 8 }).lod({ modules, expandPx: 20 }).layout({ backend: "positions", positions: new Float32Array([70, 90, 85, 90, 115, 110, 130, 110]) });
+    net.interactive({ selectable: { multi: true } });
+    net.setTransform(T);
+    const [a, b] = [...(baseLane(net).visible as Uint32Array)] as [number, number];
+    const tree = (net as any).lodTree;
+    const toggle = (id: number): void => {
+      const r = h.getBoundingClientRect();
+      const at = { clientX: r.left + tree.cx[id], clientY: r.top + tree.cy[id], bubbles: true, button: 0, pointerId: 1, shiftKey: true };
+      h.dispatchEvent(new PointerEvent("pointerdown", at));
+      h.dispatchEvent(new PointerEvent("pointerup", at));
+    };
+    /** The drawn glyphs flagged `selected`, and the ringed ones. */
+    const shown = (): { flagged: number[]; ringed: number[] } => {
+      const { groups, selected } = layer(emit(baseLane(net)), "nodes").circles;
+      emit(hlLane(net));
+      return { flagged: [a, b].filter((id) => selected?.[[...groups].indexOf(id)] === 1), ringed: [...(hlLane(net).visible as Uint32Array)] };
+    };
+
+    net.select("nodes", [a]);
+    expect(shown()).toEqual({ flagged: [a], ringed: [a] });
+    toggle(b); // adds to the same set in place
+    expect(shown()).toEqual({ flagged: [a, b], ringed: [a, b] });
+    toggle(a);
+    expect(shown()).toEqual({ flagged: [b], ringed: [b] });
+
+    // On canvas no lane hears the clicks; back on WebGL, the lane draws the set as it is now.
+    net.setBackend("canvas");
+    await net.whenReady();
+    toggle(a);
+    toggle(b);
+    expect(net.selection().map((s) => s.id)).toEqual([a]);
+    net.setBackend("webgl");
+    await net.whenReady();
+    expect(shown()).toEqual({ flagged: [a], ringed: [a] });
+    net.destroy();
+    h.remove();
+  });
+
   it("#3 modular-map: hovering an aggregate pushes its group id as the hover uniform (no re-emit)", async () => {
     const h = host();
     const net = network(h, { width: 200, height: 200 });
