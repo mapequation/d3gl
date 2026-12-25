@@ -215,7 +215,7 @@ const ROUND_FS = /* glsl */ `\
 precision highp float;
 precision highp int;
 flat in float v_id;
-uniform int u_channel;              // round r → channel r / (K / 4) of texture r % (K / 4)
+uniform int u_channel;               // round r → channel r / (K / 4) of texture r % (K / 4)
 layout(location = 0) out vec4 o_round;
 void main() {
   vec4 o = vec4(${EMPTY.toExponential()});
