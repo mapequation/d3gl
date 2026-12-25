@@ -1170,6 +1170,13 @@ everywhere but the WebGL screen.
   `<text>` does honour `stroke-linejoin`, so round joins would need an SVG overlay (cost below). The joins of
   shape strokes (tree branches, links) are the drawable's own `lineJoin`, default bevel, and unaffected.
 - Canvas ignores `lineWidth = 0` and keeps the previous width, so a 0-width halo must skip `strokeText` (#571).
+- An overlay label and Canvas text land on the same device pixels only if their baselines agree BEFORE the browser
+  rounds them (#578). Any constant offset, however small, shows as a whole device px at some fractions of y, so
+  test several, at a real device scale factor (CDP `Emulation.setDeviceMetricsOverride`; faking
+  `window.devicePixelRatio` does not change how HTML text snaps). Two traps: on an element with a transform,
+  Chromium rounds `left`/`top` to whole px, so the overlay puts its position in the transform; and centring a line
+  box is not Canvas's `middle` baseline (0.97px lower for the default 11px font), because the line box's ascent
+  and leading are rounded. `LabelLayer` measures that gap once per label set.
 - Rotated text is far slower to paint than flat text, on every backend: each distinct angle rasterizes its own
   glyphs. 2,000 labels at random angles took 311 ms to fill (1,092 ms with the halo) against 13 ms flat (18 ms) on
   an M1 Max Canvas, and the overlay paid the same in headless Chromium (about 125 ms per 1,000 rotated labels,

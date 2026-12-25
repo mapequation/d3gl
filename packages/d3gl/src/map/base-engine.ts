@@ -1891,8 +1891,7 @@ export abstract class BaseEngine {
   /**
    * Set (or, with `false`, clear) engine-owned data labels for plot/geoMap (#223). Measures each
    * label's text ONCE here (never per frame), building a retained anchor set that {@link afterTransform}
-   * re-places on every pan/zoom. Plain labels are vertically centred on the anchor+offset (the measured
-   * height folds into the box); {@link DataLabelOptions.rotationOf} switches to the oriented model.
+   * re-places on every pan/zoom. Plain labels are vertically centred on the anchor+offset; {@link DataLabelOptions.rotationOf} switches to the oriented model.
    * Re-call to rebuild after the underlying data/positions change. O(data) to build + measure (a
    * data-change/control cost, not per frame); measurement dedupes repeated label texts within the call.
    */
@@ -1924,9 +1923,6 @@ export abstract class BaseEngine {
       const angle = opts.rotationOf?.(d, i);
       const rotation = angle === undefined || !(Number.isFinite(step) && step > 0) ? angle : Math.round(angle / step) * step;
       const [ox, oy] = offsetOf(d, i);
-      // Plain labels: the box is top-left, so shift up by height/2 to sit centred on the anchor+offset.
-      // Oriented labels: labelGeometry already centres vertically, so the offset is used as given.
-      const offset: [number, number] = rotation === undefined ? [ox, oy - box.height / 2] : [ox, oy];
       anchors.push({
         id: i,
         refX: anchor[0],
@@ -1935,9 +1931,10 @@ export abstract class BaseEngine {
         width: box.width,
         height: box.height,
         priority: opts.importanceOf?.(d, i) ?? 0,
-        offset,
+        offset: [ox, oy],
         rotation,
         textAnchor: opts.textAnchor,
+        baseline: "middle",
         keepUpright: opts.keepUpright,
       });
     }

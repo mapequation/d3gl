@@ -101,6 +101,12 @@ export function labelTextRotation(box: LabelBox): number {
   return renderedRotation(box, flipped(box));
 }
 
+/** Whether the box is vertically centred on its anchor: oriented labels always are (on their axis),
+ *  plain labels with `baseline: "middle"`. The default plain box hangs below its anchor. */
+export function labelCentred(box: LabelBox): boolean {
+  return box.rotation !== undefined || box.baseline === "middle";
+}
+
 /** Local box extents in the label's own frame, origin at the anchor: `[lx0, lx1, ly0, ly1]`.
  *  Returns the effective rotation in radians (0 for a plain label; the upright flip folded in). */
 function writeExtents(box: LabelBox, out: Float64Array): number {
@@ -109,8 +115,7 @@ function writeExtents(box: LabelBox, out: Float64Array): number {
   const flip = flipped(box); // once per box: the cull runs this per candidate per frame
   const anchor = renderedAnchor(box, flip);
   const lx0 = anchor === "start" ? 0 : anchor === "end" ? -w : -w / 2;
-  // Oriented labels sit centred on their axis; plain labels honour `baseline` (default "top").
-  const ly0 = box.rotation !== undefined || box.baseline === "middle" ? -h / 2 : 0;
+  const ly0 = labelCentred(box) ? -h / 2 : 0;
   out[0] = lx0;
   out[1] = lx0 + w;
   out[2] = ly0;
@@ -124,7 +129,7 @@ const EXTENTS = new Float64Array(4);
 
 /**
  * The CSS transform that renders a label in the box {@link labelGeometry} culls against, applied
- * to an element whose `left`/`top` is the anchor (with `transform-origin` at that point). Derived
+ * to an element whose top-left corner is at the anchor (with `transform-origin` at that point). Derived
  * from the same extents as the box: the element's left edge must land at `x + lx0`, i.e. a
  * `translate` of `lx0/width` — 0% / −50% / −100% for `start` / `middle` / `end`, and likewise
  * 0% / −50% vertically. Returns `""` for the default top-left box, so a caller's own `transform`
