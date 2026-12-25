@@ -186,6 +186,86 @@ describe("LOD aggregates only where glyphs would overlap (#426)", () => {
     });
   }
 
+  // The same drag on a streaming backend (#565): the layout reheats off the main thread, but a module tree's
+  // geometry is refit here per streamed frame, so its crowding is held through the reheat — the release
+  // included, since the re-cool still streams — and recomputed on the frame that shows the nodes at rest.
+  for (const backend of ["worker", "gpu"] as const) {
+    /** A settled layout with a module tree, and a pointer on node 0 (`ev`'s `d`: px it moved along both axes). */
+    const settledDraggable = async (net: Network, host: HTMLDivElement): Promise<{ g: NetworkGraph; ev: (type: string, d: number) => void }> => {
+      await net.whenReady();
+      const n = 600;
+      const g = ring(n);
+      const modules: ModuleNode[] = Array.from({ length: n }, (_, i) => ({ id: i, path: [Math.floor(i / 40) + 1, (i % 40) + 1] }));
+      net.data(g, { modules }).style({ sizeMode: "screen", nodeRadius: 0.5 }).lod({ maxAggregateRadius: 18 });
+      net.layout({ backend, nested: false, iterations: 200 });
+      await net.whenSettled();
+      expect(net.layoutTransport === "gpu", "precondition: the backend under test runs").toBe(backend === "gpu");
+      expect(net.lodSource).toBe("modules");
+      const t = frame(g.positions);
+      net.setTransform(t);
+      net.interactive({ draggable: true });
+      const r = host.getBoundingClientRect();
+      const x = r.left + t.k * (g.positions[0] ?? 0) + t.x;
+      const y = r.top + t.k * (g.positions[1] ?? 0) + t.y;
+      const ev = (type: string, d: number): void =>
+        void (type === "pointerdown" ? host : window).dispatchEvent(new PointerEvent(type, { clientX: x + d, clientY: y + d, bubbles: true, button: 0, pointerId: 1 }));
+      return { g, ev };
+    };
+    /** Wait until the reheat has moved a node that is not held on five polls: several streamed frames. */
+    const reheated = async (g: NetworkGraph): Promise<void> => {
+      let last = g.positions[600];
+      for (let i = 0, moves = 0; moves < 5; i++) {
+        expect(i, "the drag's reheat never moved the rest of the graph").toBeLessThan(200);
+        await new Promise((r) => setTimeout(r, 50));
+        if (g.positions[600] !== last) moves++;
+        last = g.positions[600];
+      }
+    };
+
+    it(`a ${backend} drag holds a module tree's crowding while its reheat streams and recomputes it once at rest`, async () => {
+      const { net, host } = makeNet();
+      try {
+        const { g, ev } = await settledDraggable(net, host);
+        const opened = net.declutterStats?.glyphs ?? NaN;
+        const crowd0 = lodCrowdingPasses;
+        ev("pointerdown", 0);
+        ev("pointermove", 6);
+        await reheated(g);
+        expect(lodCrowdingPasses - crowd0, "crowding passes while the reheat streams").toBe(0);
+        expect(net.declutterStats?.glyphs ?? NaN, "the modules the view opened stay open").toBeGreaterThan(0.9 * opened);
+        ev("pointerup", 6);
+        expect(lodCrowdingPasses - crowd0, "no crowding pass at the release: the re-cool still streams").toBe(0);
+        let last = g.positions.slice();
+        for (let i = 0, still = 0; i < 200 && still < 6; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          still = g.positions.every((v, j) => v === last[j]) ? still + 1 : 0;
+          last = g.positions.slice();
+        }
+        expect(lodCrowdingPasses - crowd0, "one crowding pass once the nodes came to rest").toBe(1);
+      } finally {
+        net.destroy();
+        host.remove();
+      }
+    });
+
+    it(`stopLayout() during a ${backend} drag's reheat recomputes a module tree's crowding where the nodes stopped`, async () => {
+      const { net, host } = makeNet();
+      try {
+        const { g, ev } = await settledDraggable(net, host);
+        ev("pointerdown", 0);
+        ev("pointermove", 6);
+        await reheated(g);
+        const crowd0 = lodCrowdingPasses;
+        net.stopLayout();
+        expect(lodCrowdingPasses - crowd0, "one crowding pass where the nodes stopped").toBe(1);
+        ev("pointerup", 6);
+      } finally {
+        net.destroy();
+        host.remove();
+      }
+    });
+  }
+
   // A position transition holds every tree's crowding per frame (asserted in network-transition-perf); a
   // stopLayout() mid-ease leaves the nodes between two layouts, so the crowding must follow them there — once,
   // for a structure or module tree too, not only for the spatial tree it rebuilds.

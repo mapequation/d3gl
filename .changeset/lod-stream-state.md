@@ -2,4 +2,7 @@
 "@mapequation/d3gl": patch
 ---
 
-`network()`: after a nested layout computed on the worker has settled, `style()` and `lod()` now redraw the aggregates of `lod({ source: "structure" })` with the new sizes and colours. They kept their old look until the next layout.
+`network()`: two fixes to level of detail (`lod()`) around layouts computed on the worker or the GPU.
+
+- After a nested layout computed on the worker has settled, `style()` and `lod()` now redraw the aggregates of `lod({ source: "structure" })` with the new sizes and colours. They kept their old look until the next layout.
+- Dragging a node with a module tree is smoother on the `"worker"` and `"gpu"` backends. While the layout reflows around the dragged node, the modules the view had opened stay open, and which modules have room to open is worked out once, when the nodes come to rest, instead of on every frame. The `"force"` backend already did this.

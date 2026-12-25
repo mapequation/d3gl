@@ -267,6 +267,11 @@ class GpuLayoutRun implements WorkerLayoutHandle {
     return this.inner ? (this.inner.transport ?? "worker") : "pending";
   }
 
+  // Waiting for a device, the run it starts brings the frames: the layout's, or a live drag's (#311).
+  get streaming(): boolean {
+    return !this.stopped && (this.inner ? this.inner.streaming === true : true);
+  }
+
   /**
    * Where the initial run stands (#495), for a run that goes on from the same positions: the GPU stream's state
    * at its last painted frame, as a move continues it (#311), or the worker fallback's. Null while it waits for
@@ -434,6 +439,7 @@ class GpuLayoutRun implements WorkerLayoutHandle {
     const setLODView = worker.setLODView;
     return {
       get shared() { return worker.shared; }, // live: it flips on a worker error (#297)
+      get streaming() { return worker.streaming; },
       transport: "worker",
       settled: worker.settled,
       stop: () => worker.stop(),
@@ -502,6 +508,7 @@ class GpuLayoutRun implements WorkerLayoutHandle {
     const handle: WorkerLayoutHandle = {
       shared: false,
       transport: "gpu",
+      streaming: true, // the built run's frames are still to come
       settled: new Promise<void>(() => {}), // the built run's settles the layout
       stop: () => {
         if (this.compiling === record) this.compiling = null;
@@ -626,6 +633,7 @@ class GpuLayoutRun implements WorkerLayoutHandle {
       handle: {
         shared: false,
         transport: "gpu",
+        get streaming() { return started.moreFrames; },
         settled: started.settled,
         stop: () => {
           started.stop();

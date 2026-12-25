@@ -3247,7 +3247,8 @@ export class Network extends BaseEngine {
    * members would not overlap — computed up to the cut's own expand threshold, at the LOD spacing ({@link crowdingOptionsOf}).
    * O(tree size) plus the cross pairs near sibling borders; run with every position + style pass on a
    * main-thread tree (never per zoom frame) — except while a layout runs ({@link layoutLive}), when the tree
-   * gets none (`Infinity`, the footprint rule alone) until it settles: the pass costs 0.35-1 s at 2M nodes.
+   * gets none (`Infinity`, the footprint rule alone) until it settles, and while a drag reflows a settled one,
+   * when it keeps the one it has ({@link applyMovedGeometry}): the pass costs 0.35-1 s at 2M nodes.
    */
   private updateLODCrowding(tree: LODTree): void {
     if (!this.lodOptions || !this.graph) return;
@@ -3765,6 +3766,9 @@ export class Network extends BaseEngine {
       get transport() {
         return solve.transport;
       },
+      get streaming() {
+        return solve.streaming;
+      },
       continuation: () => solve.continuation?.() ?? null,
       settled,
       stop: () => {
@@ -3955,10 +3959,18 @@ export class Network extends BaseEngine {
   protected override drawFrame(): void {
     if (this.streamPending) {
       this.streamPending = false;
-      this.moved = null; // the streamed frame's full geometry pass below covers any drag move
       this.dragReapply?.(); // hold the dragged nodes under the cursor over the worker's snapshot (#140, copy mode)
       if (this.activeView === "both" && this.stateData) this.syncBoth(); // the physical layout streamed a frame (#495)
-      if (!this.drawsWorkerTree()) this.recomputeLODGeometry(); // worker streams geometry; main only re-cuts
+      // The worker streams its own tree's geometry: main only re-cuts. A main-thread tree follows every node here:
+      // through a drag's reheat as in a `force` drag (#565), else — the initial run, and the frame that shows the
+      // nodes at rest — with a full geometry pass. Either covers a drag move still pending.
+      if (this.reheating()) {
+        this.moved = "all";
+        this.applyMovedGeometry();
+      } else {
+        this.moved = null;
+        if (!this.drawsWorkerTree()) this.recomputeLODGeometry();
+      }
       // Fit-on-layout: reframe the camera to the layout's freshly-updated bounds BEFORE the rebuild, so
       // the LOD cut + render run once at the framed transform (no extra emit). Cleared on settle/gesture.
       if (this.fitOnLayout) this.fitViewToLayout("streaming");
@@ -3969,6 +3981,12 @@ export class Network extends BaseEngine {
       this.applyMovedGeometry();
     }
     this.rebuild(); // also hands the spatial trees this repaint replaced back to the worker (#343)
+  }
+
+  /** Whether a drag's reheat of the settled layout is still streaming frames (#565): on the worker or the GPU, from
+   *  the grab to the frame that shows the nodes at rest again. */
+  private reheating(): boolean {
+    return !this.layoutLive && this.layoutHandle?.streaming === true;
   }
 
   /**
@@ -4090,7 +4108,7 @@ export class Network extends BaseEngine {
    *  laid out when it is first shown. */
   stopLayout(): this {
     const running = this.transition?.running === true;
-    const live = this.layoutLive;
+    const live = this.layoutLive || this.reheating();
     const interrupted = running && this.nestedDiscs !== null;
     this.haltLayout();
     // A state network's hidden view stops too (#495 review): its settled run is stopped, and a run a switch
@@ -4099,8 +4117,8 @@ export class Network extends BaseEngine {
     this.stopParkedLayouts();
     if (interrupted) this.nestedDiscs = null;
     // The modules and rings redraw around where the members stopped; a spatial tree is rebuilt there, and
-    // the crowding follows the nodes to where they stopped. A streamed run stopped mid-way held the crowding
-    // (#426): its tree — the worker's, or one the main thread refit per frame — gets it now, as at a settle.
+    // the crowding follows the nodes to where they stopped. A streamed run or reheat stopped mid-way held the
+    // crowding (#426, #565): its tree — the worker's, or one the main thread refit per frame — gets it now, as at a settle.
     if (running) this.settleLODPositions();
     else if (live && this.lodTree) {
       this.recomputeLODGeometry(true);
@@ -5180,7 +5198,12 @@ export class Network extends BaseEngine {
       repaintHeld(); // only the held set moved; streamed frames repaint in full (#211)
       return {
         move: (mx, my) => { setDelta(mx, my); applyHeld(); handle.pin(heldIds, heldPos); repaintHeld(); },
-        end: () => { handle.unpin(); this.dragReapply = null; if (pending === this.transition) pending?.keep(heldIds); this.settleLODPositions(); },
+        end: () => {
+          handle.unpin();
+          this.dragReapply = null;
+          if (pending === this.transition) pending?.keep(heldIds);
+          if (!this.reheating()) this.settleLODPositions(); // else the re-cool's last frame settles them (#565)
+        },
       };
     }
 
@@ -5405,7 +5428,8 @@ export class Network extends BaseEngine {
    *   pass): incremental {@link updateLODPositionsForLeaves} along the held leaves' ancestor chains,
    *   O(held · depth). Extents widen conservatively; {@link settleLODPositions} makes them exact on
    *   release.
-   * - **`"all"`** (the `force` drag's rAF tick, a transition frame — *every* free node moved): one full
+   * - **`"all"`** (the `force` drag's rAF tick, a worker or GPU drag's streamed reheat frame ({@link reheating},
+   *   #565), a transition frame — *every* free node moved): one full
    *   {@link computeLODPositions} pass — O(tree size), matching the tick's own O(nodes + edges).
    *
    * Style-derived geometry (`radius`/`weight`/`border`/`color`) is position-independent, so no
@@ -5416,7 +5440,8 @@ export class Network extends BaseEngine {
    * A **spatial** tree (#343) is refit like any other here, not rebuilt: a rebuild re-sorts every node and
    * re-aggregates the style (O(nodes) + O(tree) colour work per frame). Its extents grow while members
    * leave their cells, so the frontier can widen for the length of the gesture; {@link settleLODPositions}
-   * (drag release, the `force` drag's cool-down tail) and a transition's settle rebuild it once.
+   * (drag release, the `force` drag's cool-down tail), a streamed reheat's last frame ({@link drawFrame}) and a
+   * transition's settle rebuild it once.
    *
    * The crowding (#426, {@link LODTree.clearZoom}) is held too — it is an O(tree) pass, like the style — so
    * the aggregates the view opened stay open through the gesture; the same settle recomputes it where the
@@ -5437,7 +5462,8 @@ export class Network extends BaseEngine {
    *  conservative extents with exact ones (a full {@link computeLODPositions} — O(tree size), once
    *  per release, click-frequency), and when a stopped transition drops the nested discs (#329).
    *  Skipped on a worker-streamed tree (the worker owns it — its next frame is exact) and when LOD has
-   *  no main-thread geometry. */
+   *  no main-thread geometry. A drag whose release leaves a reheat streaming does not call it: the frame that
+   *  shows the nodes at rest runs the full pass (#565). */
   private settleLODPositions(): void {
     if (this.drawsWorkerTree() || !this.lodReady() || !this.lodTree || !this.graph) return;
     // A spatial tree is rebuilt (#343): the moved nodes may have left their cells. Either way the crowding
