@@ -97,3 +97,36 @@ describe("SvgBackend", () => {
     backend.destroy();
   });
 });
+
+describe("SvgBackend hover slot (#496)", () => {
+  // A rotated label's chip is turned with its text, so it covers the trimmed label beneath (#585).
+  it.each([
+    { align: "start" },
+    { align: "start", rotation: Math.PI / 6 },
+    { align: "middle", rotation: Math.PI / 2 },
+    { align: "end", rotation: -0.8 },
+  ] as const)("the chip covers the text, align $align, rotation $rotation", (placed) => {
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    const backend = new SvgBackend(el, 400, 400);
+    const show = (width: number) => {
+      backend.setHoverText({ text: { x: 200, y: 200, text: "WVWVW MNMN 1477", font: "16px sans-serif", ...placed }, width, height: 16 });
+      return { rect: el.querySelector("rect")!, text: el.querySelector("text")! };
+    };
+    const { rect, text } = show(show(0).text.getComputedTextLength());
+    // Both ends of the text's centre line, in the chip's own frame: inside the chip, on its centre line.
+    const toChip = rect.getScreenCTM()!.inverse().multiply(text.getScreenCTM()!);
+    const t = text.getBBox();
+    const chip = rect.getBBox();
+    for (const x of [t.x, t.x + t.width]) {
+      const p = new DOMPoint(x, t.y + t.height / 2).matrixTransform(toChip);
+      expect(p.x).toBeGreaterThan(chip.x);
+      expect(p.x).toBeLessThan(chip.x + chip.width);
+      expect(Math.abs(p.y - (chip.y + chip.height / 2))).toBeLessThan(1.5);
+    }
+    backend.setHoverText(null);
+    expect(el.querySelectorAll("rect, text").length).toBe(0);
+    backend.destroy();
+    el.remove();
+  });
+});

@@ -383,8 +383,6 @@ export abstract class BaseEngine {
   /** Retained cull buffers for the native-text placement path (#204) — `routeLabels` places on every
    *  transform on SVG/Canvas, so the grid + geometry scratch is reused instead of re-allocated. */
   private readonly labelCull = labelCullScratch();
-  /** The label shown in full while hovered (#496), and the text it returns to; null when none. */
-  private labelHover: { anchor: LabelAnchor; restore: string } | null = null;
   /** Retained plot/geo data-label anchors (#223): measured + built ONCE at `labels(data, opts)` call,
    *  re-placed (not rebuilt/re-measured) on every transform. `max` caps the shown set (default ∞). */
   private dataLabels: { anchors: LabelAnchor[]; max: number } | null = null;
@@ -1778,7 +1776,6 @@ export abstract class BaseEngine {
     this.labelLayer?.destroy();
     this.labelLayer = null;
     this.labelText = null;
-    this.labelHover = null;
     this.backend()?.setHoverText?.(null);
     this.exportAnchors = [];
     this.backend()?.setTextLayer?.([]);
@@ -1802,7 +1799,10 @@ export abstract class BaseEngine {
     if (backend?.setTextLayer && backend.textLayerMode !== "export-only") {
       const survivors = placeLabels(anchors, this.transform, viewport, this.labelCull);
       backend.setTextLayer(this.toTextData(survivors));
-      layer.update([], this.transform, viewport); // keep the overlay empty on a native-text backend
+      // Keep the overlay empty on a native-text backend, its hovered label included: a swap from WebGL
+      // mid-hover would otherwise leave that one over the new backend (#585).
+      layer.setHover(null, "", this.transform);
+      layer.update([], this.transform, viewport);
     } else {
       layer.update(anchors, this.transform, viewport);
       // Retain the anchor set (reference only — the array was built above regardless) so an
@@ -1818,12 +1818,12 @@ export abstract class BaseEngine {
    * label is shown even where collision dropped it. Every backend has a one-label slot, so a hover change
    * writes exactly one label and never re-places or re-pushes the placed set: the HTML overlay's one node
    * ({@link LabelLayer.setHover}, WebGL), `Backend.setHoverText` on SVG (one element) and Canvas (one
-   * label-sized rectangle, no scene repaint).
+   * label-sized rectangle, no scene repaint). The hover is not kept here: a caller sets it again after each
+   * {@link routeLabels}, which is also how it reaches a new backend after a swap (#585).
    */
   protected setLabelHover(anchor: LabelAnchor | null, restore: string): void {
     const layer = this.labelLayer;
     if (!layer) return;
-    this.labelHover = anchor ? { anchor, restore } : null;
     const backend = this.backend();
     if (backend?.setTextLayer && backend.textLayerMode !== "export-only") {
       backend.setHoverText?.(anchor ? { text: this.toTextData([anchorBox(anchor, this.transform)])[0]!, width: anchor.width ?? 0, height: anchor.height ?? 0 } : null);
