@@ -13,7 +13,7 @@ describe("browser suite selection", () => {
   });
 
   it("runs a perf guard whose own path is given", () => {
-    for (const guard of ["src/network/gpu/__tests__/gpu-pyramid-perf.browser.test.ts", "src/react/perf.browser.test.tsx"]) {
+    for (const guard of ["src/network/gpu/__tests__/gpu-pyramid-perf.browser.test.ts", "./src/react/perf.browser.test.tsx"]) {
       expect(suiteArgs([guard, "--reporter=dot"])).toEqual([guard, "--reporter=dot"]);
     }
   });
