@@ -65,10 +65,10 @@ export function seedSpringPrograms(): LayoutProgram[] {
 }
 
 /**
- * A layout graph that carries its undirected CSR's row lengths — a `NetworkGraph` does (`graph.csr`, built from the
- * same edges by the same `buildCSR` as the solver's springs) — so its springs' variant is known before the solver.
+ * A layout graph that carries its undirected CSR, as a `NetworkGraph` does (`graph.csr`): its springs' variant is
+ * known before the solver from the row lengths, and `springRows` takes its rows as they are (#381).
  */
-export type SpringGraph = LayoutGraph & { readonly csr: Pick<CSR, "degree"> };
+export type SpringGraph = LayoutGraph & { readonly csr: Readonly<Pick<CSR, "offsets" | "neighbors" | "degree">> };
 
 /**
  * The variant a graph's {@link GpuSprings} compile (#385), known before its rows are built: the hub branch when

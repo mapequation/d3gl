@@ -6,8 +6,13 @@ import type { LayoutGraph } from "../force.js";
 import { buildCSR, type CSR } from "../graph.js";
 import { buildHubChunks, type HubChunks } from "./hub-chunks.js";
 
-/** The edges {@link springRows} are built from: a layout graph's, or any weighted edge list (#455). */
-export type SpringEdges = Pick<LayoutGraph, "nodeCount" | "edgeCount" | "source" | "target" | "springWeight">;
+/**
+ * The edges {@link springRows} are built from: a layout graph's, or any weighted edge list (#455). A graph that
+ * holds the CSR of these edges (`NetworkGraph.csr`, without weights) passes it along as `csr`.
+ */
+export type SpringEdges = Pick<LayoutGraph, "nodeCount" | "edgeCount" | "source" | "target" | "springWeight"> & {
+  readonly csr?: Readonly<Pick<CSR, "offsets" | "neighbors">>;
+};
 
 /** What `GpuSprings` uploads: the symmetric CSR (per entry its weight, when the edges have weights) and its hub chunks. */
 export interface SpringRows extends Readonly<Pick<CSR, "offsets" | "neighbors" | "weights">> {
@@ -19,10 +24,14 @@ export interface SpringRows extends Readonly<Pick<CSR, "offsets" | "neighbors" |
  * reproduces force.ts's per-edge springs (each edge pulls both endpoints), and {@link buildHubChunks} splits
  * the long rows. A `rowScale` (the nested solve's per-slot spring relaxation, `nestedSpringScale`) multiplies
  * every entry of node i's row by `rowScale[i]`: node i's own spring terms scale, its neighbours' terms toward
- * it do not. O(nodes + edges), once per topology.
+ * it do not. O(nodes + edges), once per topology — O(nodes) for unweighted edges that hold their CSR: its
+ * arrays are the rows, shared and never written.
  */
 export function springRows(edges: SpringEdges, rowScale?: Float32Array): SpringRows {
-  const { offsets, neighbors, weights } = buildCSR(edges.nodeCount, edges.source, edges.target, edges.springWeight);
+  const { csr, springWeight } = edges;
+  const rows: Pick<SpringRows, "offsets" | "neighbors" | "weights"> =
+    csr && !springWeight ? { offsets: csr.offsets, neighbors: csr.neighbors } : buildCSR(edges.nodeCount, edges.source, edges.target, springWeight);
+  const { offsets, neighbors, weights } = rows;
   if (rowScale && weights) scaleRows(offsets, weights, rowScale);
   const hubs = buildHubChunks(offsets);
   return weights ? { offsets, neighbors, weights, hubs } : { offsets, neighbors, hubs };

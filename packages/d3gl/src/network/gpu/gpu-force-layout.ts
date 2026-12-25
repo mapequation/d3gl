@@ -4,7 +4,7 @@ import { CONVERGED_STEP, Cooling, DAMPING, equilibriumSpacing, springStabilizers
 import { atlasWidth, pingPong } from "./textures.js";
 import { PositionReadback } from "./position-readback.js";
 import { IntegratePass, integrateProgram } from "./passes/integrate.js";
-import { springRows } from "./spring-rows.js";
+import { springRows, type SpringEdges } from "./spring-rows.js";
 import { GpuSprings, springPrograms, springVariant, type SpringGraph } from "./springs.js";
 import { RepulsionPass, repulsionProgram, type RepulsionPaths } from "./passes/repulsion.js";
 import { GridPyramid, gridPyramidPrograms } from "./passes/grid-pyramid.js";
@@ -359,7 +359,7 @@ export class GpuForceLayout {
 
   constructor(
     device: Device,
-    graph: LayoutGraph,
+    graph: LayoutGraph & Pick<SpringEdges, "csr">,
     params: ForceParams,
     options: GpuForceLayoutOptions = {},
   ) {
