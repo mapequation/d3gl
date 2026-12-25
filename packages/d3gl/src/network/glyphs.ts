@@ -32,8 +32,8 @@ export type NodeMetric = "degree" | "strength" | "flow" | ((index: number, graph
  * which is already a per-instance GPU attribute — so any of these forms is free at draw time.
  *
  * - `number` — one constant radius for every node.
- * - `Float32Array` — caller-supplied per-node radii (length must equal `nodeCount`); used without a copy. After
- *   changing its values in place, pass it to `style()` again.
+ * - `Float32Array` — caller-supplied per-node radii (length must equal `nodeCount`), copied when the style is
+ *   resolved. After changing its values in place, call `style()` again to draw them.
  * - function — `(value, index, graph) => radius`, where `value` is the node's **degree**. A bare d3
  *   scale fits here directly: `scaleSqrt().domain([1, maxDegree]).range([2, 20])`.
  * - `{ by, scale }` — feed a chosen metric through any scale: `{ by: "strength", scale }`. Use this
@@ -72,7 +72,7 @@ export function resolveNodeRadii(graph: NetworkGraph, spec: NodeRadiusSpec): Flo
   if (typeof spec === "number") return new Float32Array(n).fill(spec);
   if (spec instanceof Float32Array) {
     if (spec.length !== n) throw new Error(`nodeRadius Float32Array length ${spec.length} !== nodeCount ${n}`);
-    return spec; // used directly as the instance buffer — no copy
+    return spec.slice(); // the app may refill its array: every backend and pick() keep the radii resolved here
   }
   const radii = new Float32Array(n);
   if (typeof spec === "function") {

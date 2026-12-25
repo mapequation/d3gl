@@ -1027,8 +1027,9 @@ interface DotDragColumns {
  *  units. Screen mode draws the state nodes at the state view's radii; world mode scales each physical node's state
  *  nodes to fit the radius the physical view draws it at (D5). */
 interface BothPack {
-  /** The spec the radii were resolved from: a new but equal spec keeps the packing (and its dragged state nodes). */
-  spec: NodeRadiusSpec;
+  /** The spec the radii were resolved from, `null` after a `style()` call: the spec is then resolved again, and equal
+   *  radii keep the packing (and its dragged state nodes). */
+  spec: NodeRadiusSpec | null;
   readonly sizeMode: "world" | "screen";
   /** Each state node's radius as the state view resolves it: what an equal `style()` is compared against. */
   readonly resolvedRadii: Float32Array;
@@ -2447,6 +2448,7 @@ export class Network extends BaseEngine {
   style(style: NetworkStyle): this {
     this.styleOpts = { ...this.styleOpts, ...style };
     this.resolvedCache = null; // radii/colours/sizeMode changed
+    if (this.bothPack) this.bothPack.spec = null; // the same spec object may resolve to new radii (#524)
     if (this.activeView === "both") this.syncBoth(); // #509: re-packed when the radii or the sizeMode changed
     this.stateFills = null; // a style() call is where a fill accessor's colours are captured again (#494)
     this.linkColors = null; // the link colour is captured once per style() call
@@ -6622,9 +6624,7 @@ export class Network extends BaseEngine {
     const nodeRadiusSpec = this.styleOpts.nodeRadius ?? DEFAULT_NODE_RADIUS;
     const appSizeMode = this.styleOpts.sizeMode ?? "world";
     return {
-      // A view of its own per resolved style (no copy): the renderer re-uploads a column when its array is a new
-      // object, so an app's radius array refilled in place and passed to style() again is drawn (#524).
-      nodeRadii: (pack ? pack.nodeRadii : resolveNodeRadii(graph, nodeRadiusSpec)).subarray(),
+      nodeRadii: pack ? pack.nodeRadii : resolveNodeRadii(graph, nodeRadiusSpec),
       nodeRadiusAggregate: pack ? null : resolveNodeRadiusAggregate(graph, nodeRadiusSpec),
       importance: resolveImportance(graph, this.styleOpts.importance, nodeRadiusSpec),
       nodeFill,

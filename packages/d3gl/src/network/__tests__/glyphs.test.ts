@@ -460,10 +460,12 @@ describe("resolveNodeRadii", () => {
     expect(Array.from(resolveNodeRadii(star(), 7))).toEqual([7, 7, 7, 7]);
   });
 
-  it("uses a supplied Float32Array as-is (no copy) and validates its length", () => {
+  it("copies a supplied Float32Array and validates its length", () => {
     const g = star();
     const radii = new Float32Array([1, 2, 3, 4]);
-    expect(resolveNodeRadii(g, radii)).toBe(radii);
+    const resolved = resolveNodeRadii(g, radii);
+    radii.fill(9);
+    expect(Array.from(resolved)).toEqual([1, 2, 3, 4]);
     expect(() => resolveNodeRadii(g, new Float32Array([1, 2]))).toThrow(/length 2 !== nodeCount 4/);
   });
 
