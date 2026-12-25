@@ -1146,12 +1146,10 @@ export abstract class BaseEngine {
     for (const id of ids) spec.ids.push(id);
     ids.forEach((id, j) => existing.set(id, dataStart + j)); // commit ids to the persistent map
     this.layerIds.set(name, existing);
-    // Which appended ids actually produced a drawable (culling may drop some)?
-    // (DrawableVector copies its color into a fresh tuple at read time, so we must
-    //  color the scene FIRST, then read the drawables we hand to the hit index /
-    //  backend — otherwise they'd carry the default transparent fill and not paint.)
-    const present = new Set(this.scene.drawables(name, drawOffset).map((d) => d.id));
-    this.applyAccessors(spec, dataStart, present);
+    // DrawableVector copies its color into a fresh tuple at read time, so we must
+    // color the scene FIRST, then read the drawables we hand to the hit index /
+    // backend — otherwise they'd carry the default transparent fill and not paint.
+    this.applyAccessors(spec, dataStart);
     const newDrawables = this.scene.drawables(name, drawOffset); // O(new), colored
     this.hitIndexes.get(name)?.append(newDrawables);
     // Skip the GPU push for a layer hidden mid-interaction (mirrors recolor): the
@@ -2708,18 +2706,16 @@ export abstract class BaseEngine {
   private resolve(a: Accessor<unknown, string> | undefined, d: unknown, i: number): string | undefined {
     return typeof a === "function" ? a(d, i) : a;
   }
-  private applyAccessors(spec: LayerSpec, start = 0, present?: Set<string | number>): void {
+  /** Colour the drawables of the data from `start` on: O(new) for an append, every datum for a (re)build. */
+  private applyAccessors(spec: LayerSpec, start = 0): void {
     // A spec has one id per datum, but the built group may have fewer drawables —
     // e.g. geoLayer culls back-hemisphere points on a globe, so those ids have no
     // drawable. Only color the ids actually present (setFill/Stroke throw on
     // unknown ids), which keeps the typo guard for genuinely-missing drawables.
-    // `present` is supplied by the append path (only the new drawables) so coloring
-    // stays O(new); a full (re)build passes nothing and scans all drawables.
-    const ids = present ?? new Set(this.scene.drawables(spec.name).map((dr) => dr.id));
     for (let i = start; i < spec.data.length; i++) {
       const d = spec.data[i]!;
       const id = spec.ids[i]!;
-      if (!ids.has(id)) continue;
+      if (!this.scene.has(spec.name, id)) continue;
       const fill = this.resolve(spec.fill, d, i);
       if (fill) this.scene.setFill(spec.name, id, fill);
       const stroke = this.resolve(spec.stroke, d, i);
