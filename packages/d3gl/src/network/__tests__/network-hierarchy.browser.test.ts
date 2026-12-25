@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { network, Network, type NetworkHit } from "../network.js";
+import { network, type NetworkHit } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import { buildModuleLODTree, type ModuleNode } from "../modules.js";
 import { nestedLayout } from "../nested-layout.js";
 import { queueFrames } from "./_frame-queue.js";
+import { StreamProbe } from "./_stream-probe.js";
 
 // Count module-tree builds (#326): the engine must build the tree once per (graph, hierarchy), not once
 // per lod()/layout() call, and never on the pick path.
@@ -62,15 +63,6 @@ function expectedNested(g: NetworkGraph, records: ModuleNode[]): number[] {
   const parent = tree.parent;
   if (!parent) throw new Error("module trees carry a parent map");
   return Array.from(nestedLayout({ ...tree, parent }, { radius: 10 * Math.sqrt(g.nodeCount), size: g.flow ?? undefined }).positions);
-}
-
-/** Tells the test when a streamed layout frame has landed and its coalesced repaint is requested. */
-class StreamProbe extends Network {
-  onStreamed: () => void = () => {};
-  protected override scheduleLayoutRepaint(): void {
-    super.scheduleLayoutRepaint();
-    this.onStreamed();
-  }
 }
 
 const pathOf = (hit: { datum: unknown } | null): readonly number[] | undefined => (hit?.datum as NetworkHit | undefined)?.path;
