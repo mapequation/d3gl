@@ -1,5 +1,4 @@
 import type { Device, Framebuffer, SamplerProps, Texture } from "@luma.gl/core";
-import type { LayoutGraph } from "../force.js";
 import { NESTED, WARM_ALPHA, nestedAlphaDecay } from "../nested-layout.js";
 import { atlasWidth, pingPong, type PingPong } from "./textures.js";
 import { beginPass, type PassUniforms } from "./passes/fullscreen.js";
@@ -10,7 +9,7 @@ import { NestedIntegratePass, NestedPredictPass, nestedIntegrateProgram, nestedP
 import { COLLISION_STEPS, CollisionGrid, collisionGridProgramList, collisionGridSide, type CollisionInputs } from "./passes/collision.js";
 import { COLLISION_LIST_MAX } from "./collision-plan.js";
 import { NestedComposePass, nestedComposeProgram } from "./passes/nested-compose.js";
-import { GpuSprings, springPrograms, springVariant } from "./springs.js";
+import { GpuSprings, rowsVariant, springPrograms } from "./springs.js";
 import type { LayoutProgram } from "./programs.js";
 import type { NestedSpringInputs } from "./passes/attraction.js";
 import { SegmentTable, type SegmentRow, type SolverSegments } from "./segment-table.js";
@@ -195,7 +194,7 @@ export function gpuNestedLayoutNeed(plan: NestedLayoutPlan): GpuLayoutNeed {
   const { topo, atlas, collide } = plan;
   return {
     ...gpuNestedSlotNeed(topo.slotCount),
-    springSide: atlasWidth(2 * topo.linkSource.length),
+    springSide: atlasWidth(topo.springs.neighbors.length),
     pyramidSide: Math.max(atlas.width, atlas.height),
     nested: { slots: topo.slotCount, collideSide: collide.width, gridSide: collisionGridSide(atlasWidth(topo.slotCount), topo.collision) },
   };
@@ -315,21 +314,12 @@ export class GpuNestedLayout implements StreamSolver {
 
   /**
    * Every program a nested layout of `plan` with `options` compiles, as its passes declare them (#385) — so a
-   * transport can compile them all at once, in parallel, before it builds the layout. Pure, no GPU work. The
-   * springs' variant (hub rows or not) needs the links' row lengths, counted here over the plan's links:
-   * O(slots + links), one slot-sized count array (the constructor's CSR build counts them again).
+   * transport can compile them all at once, in parallel, before it builds the layout. Pure, no GPU work, and
+   * no pass over the slots or links: the springs' variant (hub rows or not) comes from their built rows.
    */
   static programs(plan: NestedLayoutPlan, options: GpuNestedLayoutOptions = {}): LayoutProgram[] {
     const { topo, atlas } = plan;
     const reduce = segmentedReducePrograms(NESTED_REDUCE_MAP);
-    // Each link adds to both endpoints' rows, as buildCSR counts them for the springs' CSR.
-    const degree = new Uint32Array(topo.slotCount);
-    for (let e = 0; e < topo.linkSource.length; e++) {
-      const i = topo.linkSource[e] ?? 0;
-      const j = topo.linkTarget[e] ?? 0;
-      degree[i] = (degree[i] ?? 0) + 1;
-      degree[j] = (degree[j] ?? 0) + 1;
-    }
     const programs = [reduce.level1, reduce.level, reduce.query];
     if (atlas.levels.length > 0) {
       const pyramid = gridPyramidPrograms(false, false);
@@ -337,7 +327,7 @@ export class GpuNestedLayout implements StreamSolver {
     }
     programs.push(
       repulsionProgram({ ...nestedRepulsion(atlas), singleSegment: false }),
-      ...springPrograms(springVariant({ springWeight: topo.linkWeight }, degree, true)),
+      ...springPrograms(rowsVariant(topo.springs, true)),
       nestedPredictProgram(),
       nestedIntegrateProgram(),
       ...collisionGridProgramList(topo.collision, { stats: options.collisionStats === true }),
@@ -481,15 +471,7 @@ export class GpuNestedLayout implements StreamSolver {
       this.pyramid = atlas.levels.length > 0 ? own(new GridPyramid(device, solverSegments, atlas)) : null;
       this.repulsion = own(new RepulsionPass(device, solverSegments, nestedRepulsion(atlas)));
 
-      const links: LayoutGraph = {
-        nodeCount: slots,
-        edgeCount: topo.linkSource.length,
-        source: topo.linkSource,
-        target: topo.linkTarget,
-        springWeight: topo.linkWeight,
-        positions: new Float32Array(0),
-      };
-      this.springs = own(new GpuSprings(device, links, { nested: true, rowScale: topo.springScale }));
+      this.springs = own(new GpuSprings(device, topo.springs, { nested: true }));
       this.predict = own(new NestedPredictPass(device));
       this.integratePass = own(new NestedIntegratePass(device, 1 - NESTED.DECAY));
       this.collision = own(

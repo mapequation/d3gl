@@ -1,7 +1,8 @@
 import type { Device, Framebuffer, RenderPass, SamplerProps, Texture } from "@luma.gl/core";
 import type { LayoutGraph } from "../force.js";
-import { buildCSR, type CSR } from "../graph.js";
-import { buildHubChunks, hasHubRows } from "./hub-chunks.js";
+import type { CSR } from "../graph.js";
+import { hasHubRows } from "./hub-chunks.js";
+import type { SpringRows } from "./spring-rows.js";
 import { atlasWidth, packFloatTexture, packUintTexture, writeTexels } from "./textures.js";
 import {
   AttractionPass,
@@ -63,9 +64,6 @@ export function seedSpringPrograms(): LayoutProgram[] {
   return [attractionProgram(SEED_SPRINGS), hubChunkProgram(SEED_SPRINGS)];
 }
 
-/** The edges a graph's {@link GpuSprings} are built from: a layout graph's, or any weighted edge list (#455). */
-export type SpringEdges = Pick<LayoutGraph, "nodeCount" | "edgeCount" | "source" | "target" | "springWeight">;
-
 /**
  * A layout graph that carries its undirected CSR's row lengths — a `NetworkGraph` does (`graph.csr`, built from the
  * same edges by the same `buildCSR` as the solver's springs) — so its springs' variant is known before the solver.
@@ -73,12 +71,17 @@ export type SpringEdges = Pick<LayoutGraph, "nodeCount" | "edgeCount" | "source"
 export type SpringGraph = LayoutGraph & { readonly csr: Pick<CSR, "degree"> };
 
 /**
- * The variant a graph's {@link GpuSprings} compile (#385): the hub branch when some CSR row is longer than
- * `SPRING_CHUNK` (the rows {@link buildHubChunks} splits), read from the row lengths `degree` (no pass over the
- * edges), weights when the graph has them, and the nested terms for `nested` springs.
+ * The variant a graph's {@link GpuSprings} compile (#385), known before its rows are built: the hub branch when
+ * some CSR row is longer than `SPRING_CHUNK`, read from the row lengths `degree` (no pass over the edges), and
+ * weights when the graph has them. Built rows say it themselves ({@link rowsVariant}).
  */
-export function springVariant(graph: Pick<LayoutGraph, "springWeight">, degree: ArrayLike<number>, nested = false): SpringVariant {
-  return { hubs: hasHubRows(degree), weighted: graph.springWeight !== undefined, nested };
+export function springVariant(graph: Pick<LayoutGraph, "springWeight">, degree: ArrayLike<number>): SpringVariant {
+  return { hubs: hasHubRows(degree), weighted: graph.springWeight !== undefined };
+}
+
+/** The variant the {@link GpuSprings} of built `rows` compile: `nested` ones the nested layout's terms (#355). O(1). */
+export function rowsVariant(rows: SpringRows, nested: boolean): SpringVariant {
+  return { hubs: rows.hubs.count > 0, weighted: rows.weights !== undefined, nested };
 }
 
 /** The programs a graph's {@link GpuSprings} compile: the row gather, and the chunk pass when it has hubs (#385). */
@@ -106,7 +109,8 @@ interface SeedStaging {
 /**
  * The GPU layout's springs (#350): the symmetric CSR in textures, the hub chunk table, and the two
  * passes that turn them into per-node spring forces. Everything is created once here, for the graph's
- * fixed topology; a tick only encodes draws.
+ * fixed topology, from rows built beforehand ({@link SpringRows}: `springRows`, on the main thread or in a
+ * worker, #381); a tick only encodes draws.
  *
  * Per tick, {@link prepare} encodes the hub chunk pass (its own render pass, before the force pass) and
  * {@link draw} draws the row gather into the open force pass. Rows of at most `SPRING_CHUNK` entries
@@ -115,15 +119,13 @@ interface SeedStaging {
  * per tick) and no fragment loops more than `SPRING_CHUNK` times (up to degree `SPRING_CHUNK ·
  * HUB_CHUNK`). A graph without such rows compiles no hub code and encodes no extra pass.
  *
- * With `graph.springWeight`, each CSR entry carries its edge's weight (an `r32float` texture parallel to
+ * With `rows.weights`, each CSR entry carries its edge's weight (an `r32float` texture parallel to
  * the neighbours) and every term is multiplied by it, as the CPU {@link ForceLayout} does for unit-mass
  * weighted springs. Without it the programs compile with no weight fetch.
  *
  * With `nested` (#355), the terms are the nested layout's link corrections instead (see
- * {@link SpringVariant.nested}): they need the graph's `springWeight` and the {@link NestedSpringInputs}
- * on every {@link prepare} and {@link draw}. A `rowScale` (the nested solve's per-slot spring relaxation,
- * `NestedSolverTopology.springScale`) multiplies every entry of node i's CSR row by `rowScale[i]`, once
- * here: node i's own spring terms scale, its neighbours' terms toward it do not, and a tick is unchanged.
+ * {@link SpringVariant.nested}): they need weighted rows and the {@link NestedSpringInputs} on every
+ * {@link prepare} and {@link draw}.
  *
  * **A multilevel seed's springs** (#353) are a second set, built from a {@link SeedSpringCapacity}: textures
  * sized to the largest seed level, weighted and mass-weighted (each row's sum divided by its slot's mass —
@@ -141,17 +143,16 @@ export class GpuSprings {
   private readonly staging: SeedStaging | null;
   /** A graph's springs own their programs; a seed's borrow the solver's ({@link SeedSpringPasses}). */
   private readonly ownsPasses: boolean;
-  private readonly nested: boolean;
 
   constructor(
     device: Device,
-    source: SpringEdges | SeedSpringCapacity,
-    variant: { nested?: boolean; rowScale?: Float32Array } = {},
+    source: SpringRows | SeedSpringCapacity,
+    options: { nested?: boolean } = {},
   ) {
     this.device = device;
-    this.nested = variant.nested === true;
+    const nested = options.nested === true;
     if ("seedLevels" in source) {
-      if (this.nested) throw new Error("GpuSprings: a seed's springs are not nested");
+      if (nested) throw new Error("GpuSprings: a seed's springs are not nested");
       const { rows, entries, chunks } = source.seedLevels;
       this.offWidth = atlasWidth(rows + 1);
       this.nbrWidth = atlasWidth(Math.max(1, entries));
@@ -181,30 +182,23 @@ export class GpuSprings {
     }
     this.staging = null;
     this.ownsPasses = true;
-    const graph = source;
-    if (this.nested && !graph.springWeight) throw new Error("GpuSprings: nested springs need per-link weights");
-    // Symmetric (undirected) CSR from the directed edge list: buildCSR inserts both directions, so the
-    // gather reproduces force.ts's per-edge springs (each edge pulls both endpoints).
-    const csr = buildCSR(graph.nodeCount, graph.source, graph.target, graph.springWeight);
-    const { rowScale } = variant;
-    if (rowScale && csr.weights) scaleRows(csr.offsets, csr.weights, rowScale);
-
-    const offResult = packUintTexture(device, csr.offsets);
+    const rows = source;
+    if (nested && !rows.weights) throw new Error("GpuSprings: nested springs need per-link weights");
+    const offResult = packUintTexture(device, rows.offsets);
     this.offWidth = offResult.width;
     // neighbors may be empty (no edges) — a 1×1 zeroed texture then stands in, never fetched.
-    const nbrResult = packUintTexture(device, csr.neighbors.length > 0 ? csr.neighbors : new Uint32Array(1));
+    const nbrResult = packUintTexture(device, rows.neighbors.length > 0 ? rows.neighbors : new Uint32Array(1));
     this.nbrWidth = nbrResult.width;
     // The weights atlas has the neighbours' length, hence their width: the shader addresses both with one
     // coordinate.
-    const weights = csr.weights
-      ? packFloatTexture(device, csr.weights.length > 0 ? csr.weights : new Float32Array(1)).texture
+    const weights = rows.weights
+      ? packFloatTexture(device, rows.weights.length > 0 ? rows.weights : new Float32Array(1)).texture
       : null;
     this.csr = { offsets: offResult.texture, neighbors: nbrResult.texture, weights };
 
-    const table = buildHubChunks(csr.offsets);
-    const weighted = weights !== null;
-    this.hubs = table.count > 0 ? createHubResources(device, table.table, table.count, new HubChunkPass(device, { weighted, nested: this.nested })) : null;
-    this.attraction = new AttractionPass(device, { hubs: this.hubs !== null, weighted, nested: this.nested });
+    const variant = rowsVariant(rows, nested);
+    this.hubs = variant.hubs ? createHubResources(device, rows.hubs.table, rows.hubs.count, new HubChunkPass(device, variant)) : null;
+    this.attraction = new AttractionPass(device, variant);
   }
 
   /** Number of hub chunks (0 when no row is longer than `SPRING_CHUNK`). */
@@ -271,15 +265,6 @@ export class GpuSprings {
       this.hubs.partials.destroy();
       if (this.ownsPasses) this.hubs.pass.destroy();
     }
-  }
-}
-
-/** In place: every entry of row i of a CSR (`offsets`, `weights`) times `scale[i]`. O(entries), once. */
-function scaleRows(offsets: Uint32Array, weights: Float32Array, scale: Float32Array): void {
-  for (let i = 0; i + 1 < offsets.length; i++) {
-    const f = scale[i] ?? 1;
-    if (f === 1) continue;
-    for (let p = offsets[i] ?? 0; p < (offsets[i + 1] ?? 0); p++) weights[p] = (weights[p] ?? 0) * f;
   }
 }
 

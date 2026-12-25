@@ -114,7 +114,7 @@ describe.skipIf(N === 0)(`GPU nested layout timing bench (#355), ${N} leaves`, (
 
     console.log(
       `GPU nested bench, ${N} leaves (${solver.slotCount} slots, ${solver.segStart.length} segments, ` +
-        `${solver.linkSource.length} links): prep ${prepMs.toFixed(0)} ms, construction ${buildMs.toFixed(0)} ms, ` +
+        `${solver.springs.neighbors.length / 2} links): prep ${prepMs.toFixed(0)} ms, construction ${buildMs.toFixed(0)} ms, ` +
         `GPU memory ${(bytes / 1e6).toFixed(1)} MB in textures + ${(pboBytes / 1e6).toFixed(1)} MB readback PBO; ` +
         `GPU per organise tick ${organiseMs.toFixed(2)} ms, per compact tick ${compactMs.toFixed(2)} ms, ` +
         `per composition ${composeMs.toFixed(2)} ms; streamed cold ${coldMs.toFixed(0)} ms (${frames} frames), ` +

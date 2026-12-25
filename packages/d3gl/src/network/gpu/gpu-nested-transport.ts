@@ -9,7 +9,7 @@
  *    the worker lays it out, exactly as `backend: "worker"` would: after one warning naming the reason
  *    for `"gpu"`, silently for `"auto"` (`warnUnsupported: false`), which expects the worker there.
  * 2. A layout worker builds the solve's data ({@link prepareNestedSolve}: slots, segments, radii, seeds,
- *    links), so the main thread spends nothing on it. With the segments and links known, every texture
+ *    the springs' rows, #381), so the main thread spends nothing on it. With the segments and links known, every texture
  *    the solve allocates is checked against the device ({@link gpuNestedLayoutNeed} of the
  *    {@link nestedLayoutPlan} the layout then allocates: the springs, the tile atlas, the collision
  *    table and the collision grid's own textures) — an unsupported tree, as in step 1.

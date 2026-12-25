@@ -407,6 +407,22 @@ export function infomapLikeTree(leaves: number): { topo: NestedLayoutTopology; f
 }
 
 /**
+ * One module of `leaves` leaves whose leaf 0 links to every other (a hub row when `leaves` > SPRING_CHUNK + 1),
+ * beside a second, linkless module.
+ */
+export function moduleStar(leaves: number): NestedLayoutTopology {
+  const records: ModuleNode[] = [];
+  const source: number[] = [];
+  const target: number[] = [];
+  for (let id = 0; id < leaves + 20; id++) records.push({ id, path: id < leaves ? [1, id + 1] : [2, id - leaves + 1] });
+  for (let j = 1; j < leaves; j++) {
+    source.push(0);
+    target.push(j);
+  }
+  return topo(buildModuleLODTree(leaves + 20, records, { source, target, weight: source.map(() => 1) }, []));
+}
+
+/**
  * A two-level map with one large module of very uneven child sizes (#380): `big` leaves with Zipf flows
  * (1/rank) in module 1 — radii spanning √big — and `small` modules of 40 leaves with heavy-tailed flows;
  * leaves chained inside each module plus a random link from 30% of them. Seeded. The collision worst case

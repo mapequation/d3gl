@@ -3,17 +3,24 @@
  * same problem the CPU `nestedLayout` solves, laid out for one segmented solve.
  */
 import { describe, expect, it } from "vitest";
-import { EXACT_MAX, NESTED, Scratch, WARM_ALPHA, nestedLayout, setupModule, subtreeWeights } from "../../nested-layout.js";
+import { buildCSR } from "../../graph.js";
+import {
+  EXACT_MAX, NESTED, Scratch, WARM_ALPHA, nestedLayout, setupModule, subtreeWeights, type NestedLayoutTopology,
+} from "../../nested-layout.js";
 import {
   NESTED_SPRING_GAIN_MAX,
   nestedSolverBuffers,
   nestedSolverResult,
   nestedSolverTopology,
+  nestedSpringScale,
   type NestedSolverTopology,
 } from "../nested-topology.js";
+import { SPRING_CHUNK, buildHubChunks } from "../hub-chunks.js";
+import { springRows } from "../spring-rows.js";
+import { nestedLinks, type NestedLinks } from "./nested-links.js";
 import { COLLISION_EXACT, collisionPlan } from "../collision-plan.js";
 import { assertSegmentLocalEdges, slotSegments } from "../segments.js";
-import { directedPartition, threeLevel, topo } from "../../__tests__/nested-fixtures.js";
+import { directedPartition, moduleStar, threeLevel, topo } from "../../__tests__/nested-fixtures.js";
 import { NestedJacobiReference } from "./nested-jacobi-reference.js";
 import { buildModuleLODTree, type ModuleNode } from "../../modules.js";
 
@@ -53,34 +60,55 @@ describe("nestedSolverTopology — one segmented solve over a module tree (#355)
     expect(solver.depth).toBe(3);
   });
 
-  it("gives each slot the CPU module setup's radius and seed, and its links in slot ids", () => {
+  it("gives each slot the CPU module setup's radius and seed", () => {
     const { weight } = subtreeWeights(tree, undefined);
     const scratch = new Scratch();
-    let links = 0;
     for (let s = 0; s < S; s++) {
       const g = solver.segModule[s] ?? 0;
       const k = solver.segCount[s] ?? 0;
       if (k < 2) continue;
-      const setup = setupModule(tree, g, tree.childOffset[g] ?? 0, tree.childOffset[g + 1] ?? 0, weight, 0.45, scratch, null);
+      setupModule(tree, g, tree.childOffset[g] ?? 0, tree.childOffset[g + 1] ?? 0, weight, 0.45, scratch, null);
       const base = solver.segStart[s] ?? 0;
       for (let i = 0; i < k; i++) {
         expect(solver.radius[base + i]).toBe(Math.fround(scratch.rad[i] ?? 0));
         expect(solver.seed[2 * (base + i)]).toBe(Math.fround(scratch.x[i] ?? 0));
         expect(solver.seed[2 * (base + i) + 1]).toBe(Math.fround(scratch.y[i] ?? 0));
       }
-      for (let l = 0; l < setup.la.length; l++) {
-        expect(solver.linkSource[links]).toBe(base + (setup.la[l] ?? 0));
-        expect(solver.linkTarget[links]).toBe(base + (setup.lb[l] ?? 0));
-        expect(solver.linkWeight[links]).toBe(Math.fround(setup.lw[l] ?? 0));
-        links++;
-      }
     }
-    expect(solver.linkSource.length).toBe(links);
-    // Sibling links never cross segments: the solver's isolation holds by construction.
-    const segs = Array.from(solver.segStart, (start, s) => ({ start, count: solver.segCount[s] ?? 0 }));
-    expect(() =>
-      assertSegmentLocalEdges(slotSegments(segs, solver.slotCount), solver.linkSource, solver.linkTarget, links),
-    ).not.toThrow();
+  });
+
+  it("carries the springs' CSR built — rows, relaxed weights and hub chunks — so the main thread only uploads it (#381)", () => {
+    const { tree: directed, flow } = directedPartition();
+    const star = moduleStar(SPRING_CHUNK + 20);
+    const cases: { name: string; tree: NestedLayoutTopology; size?: Float32Array; hubs: boolean; relaxed: boolean }[] = [
+      { name: "three levels", tree, hubs: false, relaxed: false },
+      { name: "a directed partition's hubs past the spring bound", tree: topo(directed), size: flow, hubs: false, relaxed: true },
+      { name: "a hub row longer than SPRING_CHUNK", tree: star, hubs: true, relaxed: true },
+    ];
+    for (const c of cases) {
+      const built = nestedSolverTopology(c.tree, { size: c.size });
+      const links = nestedLinks(c.tree, built, c.size);
+      expect(links.edgeCount, c.name).toBeGreaterThan(0);
+      // What the main thread used to build from the links: buildCSR, each row times its slot's relaxation.
+      const csr = buildCSR(built.slotCount, links.source, links.target, links.springWeight);
+      const alpha0 = slotAlpha0(built);
+      let relaxed = 0;
+      const weights = (csr.weights ?? new Float32Array(0)).slice();
+      for (let i = 0; i < built.slotCount; i++) {
+        const omega = Math.fround(nestedSpringScale(alpha0[i] ?? 1, links.share[i] ?? 0));
+        if (omega < 1) relaxed++;
+        for (let p = csr.offsets[i] ?? 0; p < (csr.offsets[i + 1] ?? 0); p++) weights[p] = (weights[p] ?? 0) * omega;
+      }
+      expect(relaxed > 0, c.name).toBe(c.relaxed);
+      const hubs = buildHubChunks(csr.offsets);
+      expect(hubs.count > 0, c.name).toBe(c.hubs);
+      expect(built.springs, c.name).toEqual({ offsets: csr.offsets, neighbors: csr.neighbors, weights, hubs });
+      // Sibling links never cross segments: the solver's isolation holds by construction.
+      const segs = Array.from(built.segStart, (start, s) => ({ start, count: built.segCount[s] ?? 0 }));
+      expect(() =>
+        assertSegmentLocalEdges(slotSegments(segs, built.slotCount), links.source, links.target, links.edgeCount),
+      ).not.toThrow();
+    }
   });
 
   it("marks lone children (k = 1) with no radius, seed or links: the composition places them itself", () => {
@@ -97,7 +125,8 @@ describe("nestedSolverTopology — one segmented solve over a module tree (#355)
       expect(single.radius[slot]).toBe(0);
       expect(single.seed[2 * slot]).toBe(0);
       expect(single.seed[2 * slot + 1]).toBe(0);
-      expect(Array.from(single.linkSource).includes(slot) || Array.from(single.linkTarget).includes(slot)).toBe(false);
+      expect(single.springs.offsets[slot + 1]).toBe(single.springs.offsets[slot]);
+      expect(Array.from(single.springs.neighbors).includes(slot)).toBe(false);
     }
     expect(lone).toBe(1);
     expect(single.segAlpha0.every((a) => a === 1)).toBe(true);
@@ -187,29 +216,29 @@ describe("nestedSolverTopology — one segmented solve over a module tree (#355)
     expect([placed.rootX, placed.rootY, placed.seedFrame]).toEqual([0, 0, null]);
     expect([solver.rootX, solver.rootY, solver.seedFrame]).toEqual([0, 0, null]);
     // The seed frame's buffer is transferred with the rest.
-    expect(nestedSolverBuffers(seeded)).toHaveLength(24);
+    expect(new Set(nestedSolverBuffers(seeded))).toEqual(new Set(typedBuffers(seeded)));
   });
 
-  it("hands a worker its typed arrays' buffers to transfer", () => {
+  it("hands a worker every typed array's buffer to transfer, once: nothing is cloned", () => {
     const buffers = nestedSolverBuffers(solver);
-    // 13 solve arrays (the springs' relaxation among them) and the collision plan's 10.
-    expect(buffers).toHaveLength(23);
-    expect(new Set(buffers).size).toBe(23);
+    expect(new Set(buffers).size).toBe(buffers.length);
+    expect(new Set(buffers)).toEqual(new Set(typedBuffers(solver)));
   });
 });
 
-/** Each slot's summed link share `D_i = ½ · Σ_j w_ij · r_j² / (r_i² + r_j²)`, from the solver's own links and radii. */
-function linkShare(t: NestedSolverTopology): Float64Array {
-  const share = new Float64Array(t.slotCount);
-  t.linkSource.forEach((a, l) => {
-    const b = t.linkTarget[l] ?? 0;
-    const w = t.linkWeight[l] ?? 0;
-    const ma = (t.radius[a] ?? 0) ** 2;
-    const mb = (t.radius[b] ?? 0) ** 2;
-    share[a] = (share[a] ?? 0) + (0.5 * w * mb) / (ma + mb);
-    share[b] = (share[b] ?? 0) + (0.5 * w * ma) / (ma + mb);
+/** The buffer of every typed array reachable from `value`. */
+function typedBuffers(value: object): ArrayBufferLike[] {
+  if (ArrayBuffer.isView(value)) return [value.buffer];
+  return Object.values(value).flatMap((v) => (typeof v === "object" && v !== null ? typedBuffers(v) : []));
+}
+
+/** The relaxation slot i's spring row carries: its weights over the unrelaxed ones (1 for a slot without links). */
+function rowRelaxation(t: NestedSolverTopology, links: NestedLinks): Float64Array {
+  const plain = springRows(links);
+  return Float64Array.from({ length: t.slotCount }, (_, i) => {
+    const p = plain.offsets[i] ?? 0;
+    return p === plain.offsets[i + 1] ? 1 : (t.springs.weights?.[p] ?? Number.NaN) / (plain.weights?.[p] ?? Number.NaN);
   });
-  return share;
 }
 
 /** Each slot's segment's starting alpha. */
@@ -235,14 +264,16 @@ function peaks(t: NestedSolverTopology): number[] {
 describe("the nested solve's spring relaxation: Jacobi springs stay stable at a hub (#355)", () => {
   const { tree, flow } = directedPartition();
   const solver = nestedSolverTopology(topo(tree), { size: flow });
+  const links = nestedLinks(topo(tree), solver, flow);
 
   it("holds every slot's α₀ · ω · D to NESTED_SPRING_GAIN_MAX and leaves every other slot's springs as they are", () => {
-    const share = linkShare(solver);
+    const { share } = links;
     const alpha0 = slotAlpha0(solver);
+    const relaxation = rowRelaxation(solver, links);
     let relaxed = 0;
     for (let i = 0; i < solver.slotCount; i++) {
       const gain = (alpha0[i] ?? 1) * (share[i] ?? 0);
-      const omega = solver.springScale[i] ?? 0;
+      const omega = relaxation[i] ?? 0;
       if (gain <= NESTED_SPRING_GAIN_MAX) expect(omega, `slot ${i}`).toBe(1);
       else {
         relaxed++;
@@ -257,15 +288,17 @@ describe("the nested solve's spring relaxation: Jacobi springs stay stable at a 
   it("relaxes a warm segment's springs from its starting alpha: a hub a cold solve relaxes may keep its springs", () => {
     const cold = nestedLayout(topo(tree), { size: flow });
     const warm = nestedSolverTopology(topo(tree), { size: flow, initial: cold.positions });
-    const share = linkShare(warm);
+    const warmLinks = nestedLinks(topo(tree), warm, flow);
+    const { share } = warmLinks;
     const alpha0 = slotAlpha0(warm);
+    const relaxation = rowRelaxation(warm, warmLinks);
     let kept = 0;
     for (let i = 0; i < warm.slotCount; i++) {
       const gain = (alpha0[i] ?? 1) * (share[i] ?? 0);
       if (gain <= NESTED_SPRING_GAIN_MAX) {
-        expect(warm.springScale[i], `slot ${i}`).toBe(1);
+        expect(relaxation[i], `slot ${i}`).toBe(1);
         if ((share[i] ?? 0) > NESTED_SPRING_GAIN_MAX) kept++;
-      } else expect((warm.springScale[i] ?? 0) * gain, `slot ${i}`).toBeCloseTo(NESTED_SPRING_GAIN_MAX, 6);
+      } else expect((relaxation[i] ?? 0) * gain, `slot ${i}`).toBeCloseTo(NESTED_SPRING_GAIN_MAX, 6);
     }
     expect(Array.from(warm.segAlpha0).every((a) => a === Math.fround(WARM_ALPHA))).toBe(true);
     expect(kept, "hubs a cold solve relaxes but WARM_ALPHA keeps within the bound").toBe(2);
@@ -322,7 +355,7 @@ describe("the nested solve's spring relaxation: Jacobi springs stay stable at a 
     const relaxed = peaks(solver);
     expect(relaxed.every(Number.isFinite)).toBe(true);
     expect(Math.max(...relaxed)).toBeLessThan(2);
-    const unrelaxed = peaks({ ...solver, springScale: new Float32Array(solver.slotCount).fill(1) });
+    const unrelaxed = peaks({ ...solver, springs: springRows(links) });
     expect(Math.max(...unrelaxed)).toBeGreaterThan(3.4e38);
   });
 });

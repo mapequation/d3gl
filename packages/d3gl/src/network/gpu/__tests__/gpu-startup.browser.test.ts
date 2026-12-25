@@ -37,8 +37,7 @@ import { DEFAULT_FORCE, seedPositions, type LayoutGraph } from "../../force.js";
 import type { LODTree } from "../../lod.js";
 import type { WorkerLayoutHandle } from "../../worker-transport.js";
 import type { NestedLayoutTopology } from "../../nested-layout.js";
-import { buildModuleLODTree, type ModuleNode } from "../../modules.js";
-import { threeLevel, topo } from "../../__tests__/nested-fixtures.js";
+import { moduleStar, threeLevel, topo } from "../../__tests__/nested-fixtures.js";
 import { fakeParallelCompile, hideParallelCompile } from "./_parallel-compile.js";
 
 const W = 400;
@@ -103,19 +102,6 @@ function star(leaves: number, weighted = false): NetworkGraph & LayoutGraph {
 function graphOver(tree: NestedLayoutTopology): NetworkGraph {
   const n = tree.leafCount;
   return buildGraph({ nodeCount: n, source: Array.from({ length: n }, (_, i) => i), target: Array.from({ length: n }, (_, i) => (i + 1) % n) });
-}
-
-/** One module of `leaves` leaves whose leaf 0 links to every other (a hub row when `leaves` > SPRING_CHUNK + 1), beside a second module. */
-function moduleStar(leaves: number): NestedLayoutTopology {
-  const records: ModuleNode[] = [];
-  const source: number[] = [];
-  const target: number[] = [];
-  for (let id = 0; id < leaves + 20; id++) records.push({ id, path: id < leaves ? [1, id + 1] : [2, id - leaves + 1] });
-  for (let j = 1; j < leaves; j++) {
-    source.push(0);
-    target.push(j);
-  }
-  return topo(buildModuleLODTree(leaves + 20, records, { source, target, weight: source.map(() => 1) }, []));
 }
 
 /** The programs of a whole GPU nested run on `device`, as its transport lists them (the solve's are packed). */

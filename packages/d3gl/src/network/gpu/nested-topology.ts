@@ -19,11 +19,11 @@
 //   (1 cold, {@link WARM_ALPHA} warm).
 // - **Collision:** the radius-class grid's static data — every slot's class, each segment's list, exact
 //   slots and hash buckets (`collision-plan.ts`, #380).
-// - **Links:** every segment's sparsified, weighted sibling links in slot ids (a spring each way stays two
-//   links, as the CPU solves it). They never cross segments, by construction.
-// - **Per slot, its spring relaxation** ω ≤ 1 ({@link nestedSpringScale}): the GPU applies all of a slot's
-//   springs at once (Jacobi), and ω keeps that update stable at a hub, where the CPU's one link at a time
-//   needs none.
+// - **Springs:** every segment's sparsified, weighted sibling links in slot ids (a spring each way stays two
+//   links, as the CPU solves it), as the rows the GPU gathers (`spring-rows.ts`, #381). They never cross
+//   segments, by construction. Each slot's row carries its spring relaxation ω ≤ 1
+//   ({@link nestedSpringScale}): the GPU applies all of a slot's springs at once (Jacobi), and ω keeps that
+//   update stable at a hub, where the CPU's one link at a time needs none.
 //
 // k = 1 segments are FROZEN on the GPU: no forces act on a lone child (its seed is the origin), and the
 // composition places it at its parent's centre with 0.9 of its radius, as the CPU does.
@@ -31,6 +31,7 @@
 // Everything here is typed arrays, so the result can be posted from a worker with its buffers
 // transferred. Cost: O(tree size + Σ links · log links) (the per-module link sparsification sorts).
 import { collisionPlan, type CollisionPlan } from "./collision-plan.js";
+import { springRows, type SpringRows } from "./spring-rows.js";
 import {
   EXACT_MAX,
   NESTED,
@@ -119,16 +120,12 @@ export interface NestedSolverTopology {
   readonly radius: Float32Array;
   /** Each slot's seed position in its parent's unit disc, interleaved `[x, y, …]`. */
   readonly seed: Float32Array;
-  /** Sibling links in slot ids and their spring weights. */
-  readonly linkSource: Uint32Array;
-  readonly linkTarget: Uint32Array;
-  readonly linkWeight: Float32Array;
   /**
-   * Each slot's spring relaxation ω ∈ (0, 1] ({@link nestedSpringScale}): the factor on its own spring
-   * terms, carried in its row of the springs' CSR. 1 for every slot within
+   * The sibling links as the springs' rows in slot ids, ready to upload (#381). Each entry carries its link's
+   * weight times its row's slot's relaxation ω ∈ (0, 1] ({@link nestedSpringScale}): 1 for every slot within
    * {@link NESTED_SPRING_GAIN_MAX}, so only hubs differ from the CPU's springs.
    */
-  readonly springScale: Float32Array;
+  readonly springs: SpringRows;
   /** Composition depth: the longest chain of segments from the root's down to a leaf's. */
   readonly depth: number;
   /** Leaves (tree ids `0 … leafCount − 1`) and tree nodes. */
@@ -278,10 +275,16 @@ export function nestedSolverTopology(topo: NestedLayoutTopology, params: NestedL
     nodeSlot,
     radius,
     seed,
-    linkSource: Uint32Array.from(linkSource),
-    linkTarget: Uint32Array.from(linkTarget),
-    linkWeight: Float32Array.from(linkWeight),
-    springScale,
+    springs: springRows(
+      {
+        nodeCount: slotCount,
+        edgeCount: linkSource.length,
+        source: Uint32Array.from(linkSource),
+        target: Uint32Array.from(linkTarget),
+        springWeight: Float32Array.from(linkWeight),
+      },
+      springScale,
+    ),
     depth: maxDepth,
     leafCount,
     treeSize: size,
@@ -300,10 +303,11 @@ export function nestedSolverBuffers(t: NestedSolverTopology): ArrayBuffer[] {
   const c = t.collision;
   const arrays = [
     t.segStart, t.segCount, t.segModule, t.segOwner, t.segAlpha0, t.slotNode, t.nodeSlot, t.radius, t.seed,
-    t.linkSource, t.linkTarget, t.linkWeight, t.springScale,
+    t.springs.offsets, t.springs.neighbors, t.springs.hubs.table,
     c.slotCollide, c.items, c.segCellSide, c.segClasses, c.segList, c.segBucketBase, c.segBucketMask, c.segSubBase,
     c.binnedSlots, c.slotWork,
   ];
+  if (t.springs.weights) arrays.push(t.springs.weights);
   if (t.seedFrame) arrays.push(t.seedFrame);
   const buffers: ArrayBuffer[] = [];
   for (const a of arrays) if (a.buffer instanceof ArrayBuffer) buffers.push(a.buffer);

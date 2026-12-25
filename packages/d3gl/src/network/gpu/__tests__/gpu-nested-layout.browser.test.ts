@@ -6,6 +6,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { Device, Framebuffer, FramebufferProps, Texture, TextureProps } from "@luma.gl/core";
 import { makeTestDevice } from "./_device.js";
 import { NestedJacobiReference } from "./nested-jacobi-reference.js";
+import { nestedLinks } from "./nested-links.js";
+import { springRows } from "../spring-rows.js";
 import { GpuNestedLayout, nestedLayoutPlan } from "../gpu-nested-layout.js";
 import { nestedSolverResult, nestedSolverTopology, type NestedSolverTopology } from "../nested-topology.js";
 import { EXACT_MAX, NESTED, nestedLayout, type NestedLayoutParams, type NestedLayoutResult, type NestedLayoutTopology } from "../../nested-layout.js";
@@ -451,7 +453,7 @@ describe("GPU nested layout (#355): the CPU layout's invariants and behaviour on
     expect(relaxed.finite).toBe(true);
     expect(relaxed.peak, "local coordinates are the unit disc").toBeLessThan(2);
     // The control: the same tree with the springs unrelaxed overflows float32, as web-NotreDame's did.
-    expect(run({ ...solver, springScale: new Float32Array(solver.slotCount).fill(1) }).finite).toBe(false);
+    expect(run({ ...solver, springs: springRows(nestedLinks(topo(tree), solver, flow)) }).finite).toBe(false);
     // The layout's invariants, held to the CPU layout's own result on the tree: its 151-child module packs
     // tiny discs pulled toward one hub, and the CPU leaves siblings overlapping there too (0.84 of the
     // radius sum), as on the heavy-tailed map below.

@@ -12,6 +12,7 @@
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import type { Device } from "@luma.gl/core";
 import { makeTestDevice } from "./_device.js";
+import { springRows } from "../spring-rows.js";
 import { GpuSprings } from "../springs.js";
 import { HUB_CHUNK, SPRING_CHUNK } from "../hub-chunks.js";
 import { packPositionsTexture, readbackFloatFbo } from "../textures.js";
@@ -40,7 +41,7 @@ function gpuSpringForces(device: Device, graph: LayoutGraph, attraction = ATTRAC
     sampler: { minFilter: "nearest", magFilter: "nearest" },
   });
   const fbo = device.createFramebuffer({ width: pos.width, height: pos.height, colorAttachments: [force] });
-  const springs = new GpuSprings(device, graph);
+  const springs = new GpuSprings(device, springRows(graph));
   springs.prepare(pos.texture, pos.width);
   const pass = device.beginRenderPass({ framebuffer: fbo, clearColor: [0, 0, 0, 0] });
   springs.draw(pass, pos.texture, { count: pos.count, width: pos.width, attraction });
@@ -195,7 +196,7 @@ describe("GPU springs vs a float64 reference (#350, T4)", () => {
   for (const weighted of [false, true]) {
     it(`web-NotreDame-shaped hubs and rows at the chunk boundary${weighted ? ", with spring weights" : ""}: every row within the bound`, () => {
       const graph = makeHubMix(weighted ? 0x3e1 : 0xd09, weighted);
-      const springs = new GpuSprings(device, graph);
+      const springs = new GpuSprings(device, springRows(graph));
       // Every hub above C is chunked (10,721 → 168 chunks … 257 → 5); 256 and 255 stay on the row gather,
       // and no pool row comes near C (≤ 11 hub links plus a sparse random graph).
       const chunked = HUB_DEGREES.filter((d) => d > SPRING_CHUNK);
@@ -220,7 +221,7 @@ describe("GPU springs vs a float64 reference (#350, T4)", () => {
     const spy = vi.spyOn(device, "beginRenderPass");
     for (const [graph, chunks, passes] of [[plain, 0, 0], [hubbed, Math.ceil((SPRING_CHUNK + 1) / HUB_CHUNK), 1]] as const) {
       const pos = packPositionsTexture(device, graph.positions);
-      const springs = new GpuSprings(device, graph);
+      const springs = new GpuSprings(device, springRows(graph));
       expect(springs.hubChunkCount).toBe(chunks);
       spy.mockClear();
       springs.prepare(pos.texture, pos.width);
@@ -239,7 +240,7 @@ describe("GPU springs vs a float64 reference (#350, T4)", () => {
       const buffers = vi.spyOn(device, "createBuffer");
       const textures = vi.spyOn(device, "createTexture");
       const framebuffers = vi.spyOn(device, "createFramebuffer");
-      const springs = new GpuSprings(device, graph);
+      const springs = new GpuSprings(device, springRows(graph));
       const created = [buffers, textures, framebuffers].flatMap((spy) =>
         spy.mock.results.flatMap((r) => (r.type === "return" ? [r.value] : [])),
       );

@@ -725,8 +725,8 @@ nodes to 1M, flat and nested alike; 0.07-0.7 s with the parallel compile). Thing
   context continues on the worker (a fault: it warns under `"auto"` too), and a failed link falls back with one
   warning. Keep new startup work inside `launch()` / `build()`: anything that needs the solver goes in `build()`.
 - **The list reads no edge**: the flat springs' variant (hub rows or not) comes from the degrees the graph already
-  holds (`hasHubRows(graph.csr.degree)`, `springVariant`); the nested one counts the plan's links, which the prep
-  produced (O(slots + links)). Do not list both variants to skip the read: each unused program adds its compile
+  holds (`hasHubRows(graph.csr.degree)`, `springVariant`); the nested one from the springs' rows, which the
+  prep built in its worker (`rowsVariant`, #381). Do not list both variants to skip the read: each unused program adds its compile
   to a cold start's first frame (ANGLE Metal's parallel compile is far from free per program).
 - **Programs are compiled once per device**: luma keeps pipelines for the device's lifetime, and the device's
   record of built programs (`noteProgramBuilt`) skips the compile on a later layout. Solver *resources*

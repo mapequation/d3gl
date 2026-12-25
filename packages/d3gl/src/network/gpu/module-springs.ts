@@ -3,7 +3,8 @@ import type { Model } from "@luma.gl/engine";
 import type { ModuleSprings } from "../module-springs.js";
 import { SegmentedReduce, segmentedReducePrograms, type ReduceMap } from "./passes/segmented-reduce.js";
 import { SegmentTable, type SegmentRow } from "./segment-table.js";
-import { GpuSprings, springPrograms, type SpringEdges } from "./springs.js";
+import { springRows, type SpringEdges } from "./spring-rows.js";
+import { GpuSprings, springPrograms } from "./springs.js";
 import { hasHubRows } from "./hub-chunks.js";
 import { ADDITIVE_BLEND, NO_BLEND, beginPass, fullScreenProgram, layoutModel, type PassUniforms } from "./passes/fullscreen.js";
 import { SLOT_TEXEL_GLSL, atlasWidth } from "./textures.js";
@@ -212,7 +213,7 @@ void main() {
 }
 `;
 
-/** The endpoint graph a plan's springs are gathered over (the `GpuSprings` input). */
+/** The endpoint graph a plan's springs are gathered over (the edges of their `springRows`). */
 function endpointGraph(plan: ModuleSpringPlan): SpringEdges {
   return { nodeCount: plan.rangeStart.length, edgeCount: plan.source.length, source: plan.source, target: plan.target, springWeight: plan.weight };
 }
@@ -310,7 +311,7 @@ export class GpuModuleSprings {
     this.centroidFbo = device.createFramebuffer({ width: this.endpointWidth, height: endpointRows, colorAttachments: [this.centroids] });
     this.accel = rg();
     this.accelFbo = device.createFramebuffer({ width: this.endpointWidth, height: endpointRows, colorAttachments: [this.accel] });
-    this.springs = new GpuSprings(device, endpointGraph(plan), { rowScale: plan.rowScale });
+    this.springs = new GpuSprings(device, springRows(endpointGraph(plan), plan.rowScale));
     this.centroidUniforms = { u_count: this.endpointCount, u_width: this.endpointWidth };
     this.centroidModel = layoutModel(device, fullScreenProgram(CENTROID_FS), this.centroidUniforms, NO_BLEND);
     this.distributeUniforms = { u_count: this.count, u_width: posWidth, u_endpointWidth: this.endpointWidth, u_maxChain: this.maxChain };
