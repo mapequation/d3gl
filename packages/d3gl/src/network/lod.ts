@@ -3003,7 +3003,8 @@ export function declutterFrontier(
 
   // Project each glyph to screen and resolve its on-screen draw radius (matching frontierCircles),
   // into its visit slot: the greedy pass then reads its candidates front to back, instead of jumping
-  // around columns larger than the cache (#365). Read the tree in frontier order: that is its own order.
+  // around columns larger than the cache (#365). Walk the frontier in its own order and scatter the
+  // writes: gathering from the tree in visit order was slower at 1M glyphs.
   for (let i = 0; i < F; i++) {
     const g = frontier[i]!;
     const v = rank[i]!;
