@@ -46,6 +46,7 @@ void main() {
 const STATS_FS = /* glsl */ `\
 #version 300 es
 precision highp float;
+precision highp int;
 precision highp sampler2D;
 
 uniform highp sampler2D u_stats; // the range table's sum chain, e.g. (Σx, Σy, Σ|v|, count) per segment

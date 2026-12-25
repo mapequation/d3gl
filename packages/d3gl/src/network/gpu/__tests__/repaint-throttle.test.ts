@@ -95,6 +95,52 @@ describe("RepaintThrottle (#352)", () => {
     expect(d.throttle.intervalMs).toBe(MIN_FRAME_MS);
   });
 
+  it("a resumed loop starts at the floor, not at the last run's stall, and relearns a repeating one (#396)", () => {
+    const d = new Driver();
+    const STALL = 5000;
+    for (let i = 0; i < 3; i++) {
+      d.untilRepaint();
+      d.gap(STALL); // the last run's render: a fit view, seconds per frame on software GL
+    }
+    d.frame(); // samples the third stall
+    expect(d.throttle.intervalMs).toBeGreaterThan(2 * STALL - 1e-6);
+    // The layout settles, idles, and a drag resumes it soon after.
+    d.throttle.pause();
+    expect(d.throttle.intervalMs).toBe(MIN_FRAME_MS);
+    expect(d.untilRepaint() * FRAME).toBeLessThanOrEqual(MIN_FRAME_MS + FRAME);
+    // The new run's render stalls too: one stall does not count yet, the second does.
+    d.gap(STALL);
+    d.untilRepaint();
+    expect(d.throttle.intervalMs).toBe(MIN_FRAME_MS);
+    d.gap(STALL);
+    d.frame();
+    expect(d.throttle.intervalMs).toBeGreaterThan(2 * STALL - 1e-6);
+  });
+
+  it("a resumed loop starts at the floor, not at the last repaint's main-thread time (#396)", () => {
+    const d = new Driver();
+    d.untilRepaint(10_000, 1000); // the last run's repaint: 1 s of main thread
+    expect(d.throttle.intervalMs).toBe(2000);
+    d.throttle.pause();
+    expect(d.throttle.intervalMs).toBe(MIN_FRAME_MS);
+    // The new run's first repaint is as slow: its cost counts from that repaint on.
+    expect(d.untilRepaint(10_000, 1000) * FRAME).toBeLessThanOrEqual(MIN_FRAME_MS + FRAME);
+    expect(d.throttle.intervalMs).toBe(2000);
+  });
+
+  it("a resumed loop does not time its copies by the last run's copy latency (#396)", () => {
+    const t = new RepaintThrottle();
+    t.beginFrame(0, FRAME);
+    t.copyIssued(0);
+    t.copyCompleted(3000); // the copy waited behind a slow render
+    t.repainted(3000, 1);
+    expect(t.copyDue(3000, false)).toBe(true); // copies lead by those 3 s: at once
+    t.pause();
+    // Back to a first run's assumption: a copy takes one frame.
+    expect(t.copyDue(3000 + MIN_FRAME_MS - FRAME - 3, false)).toBe(false);
+    expect(t.copyDue(3000 + MIN_FRAME_MS - FRAME - 1, false)).toBe(true);
+  });
+
   it("recovers at once when the render stops stalling", () => {
     const d = new Driver();
     for (let i = 0; i < 3; i++) {

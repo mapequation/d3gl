@@ -213,6 +213,7 @@ void main() { o_count = vec4(1.0, 0.0, 0.0, 0.0); }
 const ROUND_FS = /* glsl */ `\
 #version 300 es
 precision highp float;
+precision highp int;
 flat in float v_id;
 uniform int u_channel;               // round r → channel r / (K / 4) of texture r % (K / 4)
 layout(location = 0) out vec4 o_round;

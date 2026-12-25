@@ -37,6 +37,7 @@ import { STOP_LATCH_GLSL } from "./stop-latch.js";
 const FS = /* glsl */ `\
 #version 300 es
 precision highp float;
+precision highp int;
 uniform sampler2D u_pos;
 uniform sampler2D u_vel;
 uniform sampler2D u_force;

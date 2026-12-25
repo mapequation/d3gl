@@ -15,8 +15,12 @@
 // it. Taken at face value, one such gap after a repaint frame would space the next repaint by twice the
 // gap — a tab hidden for 60 s would show no layout frame for another 60 s. Two rules keep that out:
 //
-// - **A pause is not sampled.** {@link RepaintThrottle.pause} (the stream calls it on `visibilitychange`
-//   and when an idle loop resumes) drops the pending stall sample and any copy-latency sample spanning it.
+// - **A pause is not sampled, and no repaint before it spaces the next.** {@link RepaintThrottle.pause} (the
+//   stream calls it on `visibilitychange` and when an idle loop resumes) drops the pending samples and forgets
+//   the repaint costs (main-thread time and stalls) and the copy latency measured so far (#396), so the
+//   interval is back at `minFrameMs`. They describe the last run's renders (a fit view, say), not those of the
+//   drag that resumes the loop; a main-thread cost that is still there counts again from the first repaint, a
+//   stall from the second. Only the round trips measured below stay: they never space repaints.
 // - **A stall must repeat.** The throttle uses the smaller of the last two stall samples. A render that
 //   really costs GPU time stalls the frame after *every* repaint, so it is honoured from its second repaint
 //   on; a one-off gap is a single sample and never widens the throttle. It also recovers at once: the first
@@ -40,6 +44,9 @@ export const MIN_FRAME_MS = 50;
  */
 const THROTTLE_SLACK_MS = 2;
 
+/** The copy latency assumed until a copy has been timed, ms: one frame at 60 Hz. */
+const UNMEASURED_COPY_LATENCY_MS = 1000 / 60;
+
 /**
  * When the next layout repaint — and the harvest and readback copy that feed it — is due. The stream calls,
  * per frame: {@link beginFrame}, then {@link harvestDue} before harvesting, {@link submitted} /
@@ -61,7 +68,7 @@ export class RepaintThrottle {
    * rAF time from issuing a copy to seeing its frame complete, and when the pending copy was issued (NaN:
    * none, or a pause intervened since).
    */
-  private copyLatencyMs = 1000 / 60;
+  private copyLatencyMs = UNMEASURED_COPY_LATENCY_MS;
   private copyAt = Number.NaN;
   /**
    * The last two samples of the rAF time from handing a harvest on to seeing it paintable (the LOD worker's
@@ -154,9 +161,16 @@ export class RepaintThrottle {
     return relays ? Math.min(this.relay0, this.relay1) : 0;
   }
 
-  /** The loop paused (a hidden page, an idle resume): the gap to the next frame is not a render or copy cost. */
+  /**
+   * The loop paused (a hidden page, an idle resume): the gap to the next frame is not a render or copy cost,
+   * and the repaint costs and copy latency measured before it are forgotten (#396).
+   */
   pause(): void {
     this.repaintedPrev = false;
+    this.lastRepaintMs = 0;
+    this.stall0 = 0;
+    this.stall1 = 0;
+    this.copyLatencyMs = UNMEASURED_COPY_LATENCY_MS;
     this.copyAt = Number.NaN;
     this.relayAt = Number.NaN;
   }
