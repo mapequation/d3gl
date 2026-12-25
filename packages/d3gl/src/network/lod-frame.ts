@@ -242,7 +242,10 @@ function emptyAdjacency(size: number): Uint32Array {
 }
 const NO_NEIGHBORS = new Uint32Array(0);
 
-/** What a structure stream refits per frame: the position geometry, and the crowding (#426) from its leaf radii. */
+/**
+ * What a structure stream refits per frame: the position geometry, and the crowding (#426) from its leaf radii.
+ * `radius` is the stream's leaf sizing's own array, bound by the settled step: the crowding reads only leaves.
+ */
 export type StructureStreamTree = LODPositionTree & Pick<LODTree, "radius" | "clearZoom" | "leafBranching">;
 
 /** A coarsening tree's per-frame state: the worker's tree (geometry and crowding bound to the frame buffer). */
@@ -252,8 +255,6 @@ export interface StructureLODStream {
   bounds: LODBoundsScratch;
   /** The leaf sizing its crowding is computed with (#426), or null for none (`clearZoom` stays `Infinity`). */
   style: LeafSizing | null;
-  /** The sizing whose radii the tree's leaves hold (copied once per sizing, not per frame). */
-  radiiOf: LeafSizing | null;
   crowding: LODCrowdingScratch;
 }
 
@@ -329,7 +330,7 @@ export type LODStream = StructureLODStream | SpatialLODStream;
  * reads), with the crowding of `sizing` (#426) when given.
  */
 export function makeStructureLODStream(tree: StructureStreamTree, sizing?: LeafSizing): StructureLODStream {
-  return { kind: "structure", tree, bounds: makeLODBoundsScratch(), style: sizing ?? null, radiiOf: null, crowding: makeLODCrowdingScratch() };
+  return { kind: "structure", tree, bounds: makeLODBoundsScratch(), style: sizing ?? null, crowding: makeLODCrowdingScratch() };
 }
 
 /** The directed edges a spatial stream builds super-edge rows from (#433): the layout's own edge list. */
@@ -429,11 +430,7 @@ export function lodFrameStep(stream: LODStream, positions: ArrayLike<number>, fr
     computeLODPositions(tree, positions, undefined, stream.bounds);
     const crowd = stream.style?.crowding;
     if (settled && stream.style && crowd) {
-      // The crowding reads the leaves' radii off the tree: copy them in once per sizing.
-      if (stream.radiiOf !== stream.style) {
-        tree.radius.set(stream.style.radii.subarray(0, tree.leafCount));
-        stream.radiiOf = stream.style;
-      }
+      tree.radius = stream.style.radii;
       computeLODCrowding(tree, crowdingOptionsOf(tree, crowd), stream.crowding);
     } else tree.clearZoom.fill(Infinity); // streamed: the footprint rule alone
     return null;

@@ -32,17 +32,16 @@
  * The page's lib is `["ES2020","DOM"]` (the library targets the browser main thread too), so the
  * worker globals here are typed against `DOM`. Positions use single-argument `postMessage` (no
  * transferables): structured clone copies the snapshot synchronously at post time, so the worker may keep
- * writing its buffer. A spatial frame's buffers, the LOD refit's messages and a module tree built here
- * (#428, posted once and never touched again) are transferred instead, through the `DOM`
- * `postMessage(message, { transfer })` overload — so no worker-lib cast is needed either way.
+ * writing its buffer. A spatial frame's buffers, the LOD refit's messages, and the topology of an LOD tree
+ * (#399) or module tree (#428) built here (posted once and never touched again) are transferred instead,
+ * through the `DOM` `postMessage(message, { transfer })` overload — so no worker-lib cast is needed either way.
  */
 import { DRAG_HEAT, ForceLayout, RECOOL_TICKS, seedPositions } from "./force.js";
 import { nestedLayout, nestedBoundaryDiscs } from "./nested-layout.js";
 import { nestedSolverBuffers, nestedSolverTopology } from "./gpu/nested-topology.js";
 import { multilevelSeedSteps, buildHierarchy, type SeedProgress } from "./coarsen.js";
-import { flattenHierarchyToTopology, lodTreeFromTopology } from "./lod.js";
 import { lodFrameStep, makeSpatialLODStream, makeStructureLODStream, recycleSpatialFrame, setStreamSizing, setStreamStyle, type LODStream } from "./lod-frame.js";
-import { answerCoarsen, answerLODGeometry } from "./lod-refit.js";
+import { answerCoarsen, answerLODGeometry, coarsenForRefit } from "./lod-refit.js";
 import { buildModuleTopology } from "./module-topology.js";
 import {
   makeLODGeometry,
@@ -288,9 +287,8 @@ async function runLayout(msg: StartMessage): Promise<void> {
     // front, and the coarsening hierarchy only seeds the layout.
     lodStream = makeSpatialLODStream(nodeCount, lodStyle, lodStyleVersion, { source, target, weight }, lodView);
   } else if (lod && hierarchy) {
-    // Pass the edges so the streamed tree carries the flow-weighted super-edge CSR too — the unified
-    // super-edge path needs it on the worker (coarsening) tree just like the main-thread one.
-    const topology = flattenHierarchyToTopology(hierarchy, nodeCount, { source, target, weight });
+    // The topology goes to the main thread by transfer (#399); the refits read only `tree`'s own copies.
+    const { topology, tree } = coarsenForRefit(graph, coarsen, hierarchy);
     const byteLength = lodGeometryByteLength(topology.size);
     let sharedGeometry: SharedArrayBuffer | undefined;
     let buffer: ArrayBufferLike;
@@ -302,7 +300,7 @@ async function runLayout(msg: StartMessage): Promise<void> {
       geomBuffer = buffer;
     }
     // The crowding (#426) is computed from the leaf sizing into the same buffer, on the settled frame.
-    const tree = lodTreeFromTopology(topology, makeLODGeometry(buffer, topology.size));
+    Object.assign(tree, makeLODGeometry(buffer, tree.size));
     lodStream = makeStructureLODStream(tree, lodSizing);
     // The main thread adopts the tree the moment it lands. A cold start's seed frame follows at once, but a
     // warm start's first frame only follows its first tick (#311), so its geometry goes with the tree: in
@@ -312,7 +310,7 @@ async function runLayout(msg: StartMessage): Promise<void> {
       lodFrameStep(lodStream, positions, 0); // a structure stream refits in place
       if (!shared) geometry = new Float32Array(buffer);
     }
-    post({ type: "lod-topology", topology, sharedGeometry, geometry });
+    post({ type: "lod-topology", topology, sharedGeometry, geometry }, topologyBuffers(topology));
   }
 
   // Seed: multilevel coarsening, streamed as it forms (a 300k-node seed takes ~1 s), or a plain disc

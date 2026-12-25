@@ -21,9 +21,9 @@ import {
   mortonRootBox,
   type LODTopology,
 } from "../lod.js";
-import { answerCoarsen, answerLODGeometry, coarsenForRefit, topologyTransferables } from "../lod-refit.js";
+import { answerCoarsen, answerLODGeometry, coarsenForRefit } from "../lod-refit.js";
 import { lodTreeFromSpatialFrame, makeSpatialLODStream, makeStructureLODStream, type LODStream } from "../lod-frame.js";
-import { lodGeometryByteLength, type CoarsenMessage, type LODGeometryMessage, type WorkerToMain } from "../worker-protocol.js";
+import { lodGeometryByteLength, topologyBuffers, type CoarsenMessage, type LODGeometryMessage, type WorkerToMain } from "../worker-protocol.js";
 import { coarseSeedPlan, seedPlanTransferables } from "../gpu/seed-plan.js";
 
 const coarsenings = vi.hoisted(() => ({ count: 0 }));
@@ -81,7 +81,9 @@ describe("coarsen-only LOD tree (#377)", () => {
   it("keeps its own copies of what a refit reads, so the topology can be transferred away", () => {
     const g = clustered(2000, 3);
     const { topology, tree } = coarsenForRefit(g);
-    const buffers = topologyTransferables(topology);
+    const buffers = topologyBuffers(topology);
+    // The settled crowding's threshold (#426) follows the branching: the worker's tree has the main thread's.
+    expect(tree.leafBranching).toBe(lodTreeFromTopology(topology).leafBranching);
     // Transfer every buffer (as postMessage does): the topology's arrays detach, the refit tree's do not.
     structuredClone(topology, { transfer: buffers });
     expect(topology.children.length).toBe(0);
@@ -93,7 +95,7 @@ describe("coarsen-only LOD tree (#377)", () => {
   it("lists each buffer behind the topology once, covering every typed array", () => {
     const g = clustered(1500, 11);
     const { topology } = coarsenForRefit(g);
-    const buffers = topologyTransferables(topology);
+    const buffers = topologyBuffers(topology);
     expect(new Set(buffers).size).toBe(buffers.length);
     for (const [name, view] of typedArrays(topology)) {
       expect(buffers.includes(view.buffer as ArrayBuffer), `${name} not transferred`).toBe(true);
@@ -157,7 +159,7 @@ describe("the coarsening worker's answer (#377, #353)", () => {
     expect(sent[0]?.transfer).toEqual(seedPlanTransferables(first.plan));
     const second = sent[1]?.message;
     if (second?.type !== "lod-topology") throw new Error("no topology");
-    expect(sent[1]?.transfer).toEqual(topologyTransferables(second.topology));
+    expect(sent[1]?.transfer).toEqual(topologyBuffers(second.topology));
     if (tree?.kind !== "structure") throw new Error("no structure stream");
     expect(tree.tree.size).toBe(second.topology.size);
   });
