@@ -34,7 +34,7 @@ import type { InstancedCirclesData, InstancedHalfArrowsData, InstancedLayer, Ins
 import { InstancedLane, type SelectionStrategy } from "../core/instanced-lane.js";
 import { StableColumns } from "../core/stable-columns.js";
 import { resolveRingColors, ringCircles } from "../map/highlight-ring.js";
-import { hoverParts, type HoverOption } from "../map/highlight.js";
+import { hoverParts } from "../map/highlight.js";
 
 /**
  * The collapsed-module outline ring's resolved line (#329): an explicit `aggregateOutline`, else
@@ -2639,7 +2639,7 @@ export class Network extends BaseEngine {
     // A click selects and a node-drag starts on pointerdown/up. On WebGL the lane attaches the listeners; Canvas/SVG
     // register no lane, so attach them here by the lane's rule (idempotent), or neither works there (#509).
     if (this.interactiveOpts?.selectable || this.interactiveOpts?.draggable) this.attachSelectPointer();
-    // Canvas/SVG: re-register the Scene, whose node layer carries the selection options (`sceneNodeSelection`).
+    // Canvas/SVG: re-register the Scene, whose node layer carries these options.
     if (this.sceneActive) this.rebuild();
     else this.render();
     return this;
@@ -4349,7 +4349,7 @@ export class Network extends BaseEngine {
         // not LOD-aware yet, #174), so switching LOD on drops the pie the no-LOD lane drew (#175).
         lane, layerNames: this.LANE_LAYERS, dynamic: true,
         resolve: (g) => (g >= tree.size ? this.ringHit(tree, g - tree.size) : { layer: this.NODE_LAYER, id: g, datum: this.lodDatum(tree, g) }),
-        interactive: this.laneInteractive((g) => this.lodDatum(tree, g), (g) => leavesUnder(tree, g)),
+        interactive: this.laneInteractive(this.nodeDatumOf(tree), this.nodeMembersOf(tree)),
         // Link picking (#141): frontierLayers sets `linkResolve` per emit (it has the super-edge ids/flows).
         gpuPick: this.pickLinksEnabled ? (id) => this.linkResolve?.(id) ?? null : undefined,
       });
@@ -4381,8 +4381,7 @@ export class Network extends BaseEngine {
       // No-LOD: instance i of every link layer is edge i (parallel emit), so the resolve is static; the
       // self-link loops (#505) pick from `edgeCount` on (their layers' pickBase), instance j = loop j.
       this.linkResolve = (i) => (i < graph.edgeCount ? this.noLodLinkHit(graph, i) : this.selfLoopHit(graph, i - graph.edgeCount));
-      const leafDatum = this.leafDatumOf();
-      const members = this.leafMembersOf();
+      const datumOf = this.nodeDatumOf(null);
       const lane = new InstancedLane(strategy, () => {
         const resolved = this.resolvedStyleCached(graph);
         const base = this.attachNoLodHighlight(this.flagPickableLinks(this.noLodLayers(graph, resolved), graph.edgeCount), this.noLodCache(graph, resolved));
@@ -4396,8 +4395,8 @@ export class Network extends BaseEngine {
       this.registerInstancedLane(this.NET_LANE, {
         // Overlay layer names must be in layerNames so a view switch removes them (emit-set-change re-adds).
         lane, layerNames: this.LANE_LAYERS, dynamic: false,
-        resolve: (i) => ({ layer: this.NODE_LAYER, id: i, datum: leafDatum(i) }),
-        interactive: this.laneInteractive(leafDatum, members),
+        resolve: (i) => ({ layer: this.NODE_LAYER, id: i, datum: datumOf(i) }),
+        interactive: this.laneInteractive(datumOf, this.nodeMembersOf(null)),
         gpuPick: this.pickLinksEnabled ? (id) => this.linkResolve?.(id) ?? null : undefined,
       });
       // No-LOD: the whole graph is drawn, so every selected/hovered node index is "visible" (source=null).
@@ -4463,33 +4462,40 @@ export class Network extends BaseEngine {
     return { layer: this.NODE_LAYER, id: g, datum };
   }
 
-  /** The hit datum of leaf node `i` outside a module tree (the no-LOD lane): its own record path when
-   *  the engine holds a hierarchy (#326), else a plain leaf. O(1) per hit — no tree is built. In a state
-   *  network it names its level (#494): a state node, a physical node (its own id), or a `both`-view
-   *  container (`stateCount + p`: an aggregate of its state nodes). */
-  private leafDatumOf(): (i: number) => NetworkHit {
+  /** The datum of a node-layer id, on every backend: under LOD (`tree`) the glyph's ({@link lodDatum}), else node
+   *  `i`'s: its own record path when the engine holds a hierarchy (#326), else a plain leaf. In a state network
+   *  that names its level (#494): a state node, a physical node (its own id), or a `both`-view container
+   *  (`stateCount + p`: an aggregate of its state nodes). Null for an id outside the drawn graph (#332): a
+   *  selection can still hold one, as a module's tree id once LOD is off. O(1) per hit — no tree is built. */
+  private nodeDatumOf(tree: LODTree | null): (id: number) => NetworkHit | null {
+    const within = (count: number, datumOf: (id: number) => NetworkHit) => (id: number): NetworkHit | null => (id >= 0 && id < count ? datumOf(id) : null);
+    if (tree) return within(tree.size, (g) => this.lodDatum(tree, g));
     const sg = this.stateData;
     const h = this.hierarchy;
     if (sg) {
-      if (this.activeView === "physical") return (p) => ({ aggregate: false, count: 1, level: "physical", physical: p });
-      // The state view holds the state modules as its hierarchy (#495): a state node reports its path.
-      if (this.activeView === "state" && h) return (i) => new LeafRecordHit(h.modules[h.recordOf[i]!]!, "state");
+      if (this.activeView === "physical") return within(sg.physicalCount, (p) => ({ aggregate: false, count: 1, level: "physical", physical: p }));
       const S = sg.state.nodeCount;
+      // The state view holds the state modules as its hierarchy (#495): a state node reports its path.
+      if (this.activeView === "state") return within(S, h ? (i) => new LeafRecordHit(h.modules[h.recordOf[i]!]!, "state") : () => STATE_LEAF_INFO);
       const { offsets } = sg.physicalToState;
-      return (i) => (i < S ? STATE_LEAF_INFO : { aggregate: true, count: offsets[i - S + 1]! - offsets[i - S]!, level: "physical", physical: i - S });
+      return within(S + sg.physicalCount, (i) => (i < S ? STATE_LEAF_INFO : { aggregate: true, count: offsets[i - S + 1]! - offsets[i - S]!, level: "physical", physical: i - S }));
     }
-    if (!h) return () => ({ aggregate: false, count: 1 });
+    const n = this.graph?.nodeCount ?? 0;
+    if (!h) return within(n, () => ({ aggregate: false, count: 1 }));
     const { modules, recordOf } = h;
-    return (i) => new LeafRecordHit(modules[recordOf[i]!]!);
+    return within(n, (i) => new LeafRecordHit(modules[recordOf[i]!]!));
   }
 
-  /** The members of a no-LOD hit id: the node itself, or a `both`-view container's state nodes (#494). */
-  private leafMembersOf(): (i: number) => number[] {
+  /** The members of a node-layer id, on every backend: under LOD (`tree`) the leaves under it ({@link leavesUnder}),
+   *  else a `both`-view container's state nodes (#494); any other id, one outside the drawn graph included, stands
+   *  for itself. */
+  private nodeMembersOf(tree: LODTree | null): (id: number) => number[] {
+    if (tree) return (g) => (g < tree.size ? leavesUnder(tree, g) : [g]);
     const sg = this.stateData;
     if (!sg || this.activeView !== "both") return (i) => [i];
     const S = sg.state.nodeCount;
     const { offsets, states } = sg.physicalToState;
-    return (i) => (i < S ? [i] : Array.from(states.subarray(offsets[i - S]!, offsets[i - S + 1]!)));
+    return (i) => (i >= S && i < S + sg.physicalCount ? Array.from(states.subarray(offsets[i - S]!, offsets[i - S + 1]!)) : [i]);
   }
 
   /** The both view's state nodes as drawn (#509): their positions, their radii and, in screen mode, their px
@@ -4641,7 +4647,7 @@ export class Network extends BaseEngine {
 
   /** Build the lane interaction block for the node layer (#105 N7c-2), or undefined when no
    *  `interactive()` opts are set (pick-only). `datumOf`/`members` are keyed by the node/aggregate id. */
-  private laneInteractive(datumOf: (id: number) => NetworkHit, members: (id: number) => number[]): LaneInteractive<NetworkHit> | undefined {
+  private laneInteractive(datumOf: (id: number) => NetworkHit | null, members: (id: number) => number[]): LaneInteractive<NetworkHit> | undefined {
     const opts = this.interactiveOpts;
     if (!opts) return undefined;
     return {
@@ -5023,15 +5029,24 @@ export class Network extends BaseEngine {
   }
 
   /**
-   * The members of a Scene node-layer glyph (#481). Under LOD the Canvas/SVG node layer's ids are tree ids,
-   * so a glyph's members are the leaves under it ({@link leavesUnder}), as the WebGL lane's and a ring hit's
-   * are: a drag of a collapsed module then holds its leaves, and `selection()` lists them. Lazy, as the base:
-   * O(leaves under the glyph) per `members()` call, nothing per frame.
+   * The {@link NetworkHit} of a Scene node-layer glyph (#332). The Canvas/SVG node layer stores bare ids — tree
+   * ids under LOD, else node ids — so the datum is made from the id, as the WebGL lane's is ({@link nodeDatumOf}):
+   * a hit is the same on every backend, and so is what a tooltip and a custom hover draw get. O(1) per hit,
+   * nothing per node.
+   */
+  protected override sceneDatum(spec: LayerSpec, id: string | number): unknown {
+    if (spec.name !== this.NODE_LAYER || typeof id !== "number") return super.sceneDatum(spec, id);
+    return this.nodeDatumOf(this.lodReady() ? this.lodTree : null)(id);
+  }
+
+  /**
+   * The members of a Scene node-layer glyph, as the WebGL lane's (#481, {@link nodeMembersOf}), so a drag of a
+   * collapsed module holds its leaves and `selection()` lists them. Lazy, as the base: O(members) per call,
+   * nothing per frame.
    */
   protected override sceneMembers(layer: string, id: string | number): (string | number)[] {
-    const tree = this.lodTree;
-    if (layer !== this.NODE_LAYER || !tree || !this.lodOptions || typeof id !== "number" || id >= tree.size) return super.sceneMembers(layer, id);
-    return leavesUnder(tree, id);
+    if (layer !== this.NODE_LAYER || typeof id !== "number") return super.sceneMembers(layer, id);
+    return this.nodeMembersOf(this.lodReady() ? this.lodTree : null)(id);
   }
 
   /**
@@ -5379,8 +5394,10 @@ export class Network extends BaseEngine {
     const id = hit.id as number;
     const selected = this.selectedIds(this.NODE_LAYER);
     if (selected?.has(id)) {
-      const leaves = new Set<number>(); // union of every selected entry's leaves
-      for (const h of this.selection()) if (h.layer === this.NODE_LAYER) for (const m of h.members?.() ?? [h.id]) leaves.add(m as number);
+      // Union of every selected entry's leaves. An entry with no datum is not in the drawn graph (#332): it has no
+      // position to hold, and the LOD geometry pass over the held leaves would never leave its ancestor walk.
+      const leaves = new Set<number>();
+      for (const h of this.selection()) if (h.layer === this.NODE_LAYER && h.datum !== null) for (const m of h.members?.() ?? [h.id]) leaves.add(m as number);
       return [...leaves];
     }
     if (this.interactiveOpts?.selectable) this.select(this.NODE_LAYER, [id]); // unselected grab → single selection
@@ -6368,7 +6385,7 @@ export class Network extends BaseEngine {
       data: nodeIds,
       ids: nodeIds,
       sizeMode: style.sizeMode,
-      ...this.sceneNodeInteraction(this.leafDatumOf()),
+      ...this.interactionFields(this.interactiveOpts ?? {}), // no lane carries them here (#509, #519)
       fill: (i) => fillOf(i as number),
       stroke: (i) => borderColorAt(i as number),
       build: (g) => {
@@ -6565,29 +6582,13 @@ export class Network extends BaseEngine {
       data: circleIds,
       ids: circleIds,
       sizeMode: style.sizeMode,
-      ...this.sceneNodeInteraction((g) => this.lodDatum(tree, g)),
+      ...this.interactionFields(this.interactiveOpts ?? {}), // no lane carries them here (#509, #519)
       fill: (_d, i) => (circles ? rgbaCss(circles.colors, i) : ""),
       stroke: (_d, i) => (circles?.borderColors ? rgbaCss(circles.borderColors, i) : ""),
       build: (g) => {
         if (circles) traceFrontierGlyphs(g, circles, frontier);
       },
     });
-  }
-
-  /** The `interactive()` options for the Canvas/SVG Scene's node layer, where no lane carries them: a click selects
-   *  there, a selection dims the others as on WebGL (#509), and a hover draws the hovered node's highlight and shows
-   *  the tooltip (#519). The layer's datum is the glyph id, so the tooltip and a custom hover draw get the lane's
-   *  {@link NetworkHit} through `datumOf`: O(1), once per hover change. */
-  private sceneNodeInteraction(datumOf: (id: number) => NetworkHit): Partial<Pick<LayerSpec, "selectable" | "selection" | "hover" | "tooltip">> {
-    const opts = this.interactiveOpts;
-    if (!opts) return {};
-    const tip = opts.tooltip;
-    return {
-      selectable: opts.selectable,
-      selection: opts.selection,
-      hover: sceneHover(opts.hover, datumOf),
-      tooltip: tip && ((_d, id) => (typeof id === "number" ? tip(datumOf(id), id) : null)),
-    };
   }
 
   /** Resolved style, memoised until style()/data() invalidates it (radii resolution is O(n)). */
@@ -6839,10 +6840,3 @@ export function network(host: HTMLElement, opts: NetworkOptions = {}): Network {
   return new Network(host, opts);
 }
 
-/** `interactive({ hover })` for a Scene node layer (#519), whose datum is the glyph id: a custom hover draw gets the
- *  node's {@link NetworkHit} through `datumOf`, as on the WebGL lane; `true`, a style and `others` pass through. */
-function sceneHover(hover: InteractiveLayerOptions<NetworkHit>["hover"], datumOf: (id: number) => NetworkHit): LayerSpec["hover"] {
-  const { hovered: own, others } = hoverParts(hover);
-  const hovered: HoverOption | undefined = typeof own === "function" ? (d, b) => { if (typeof d === "number") own(datumOf(d), b); } : own;
-  return others ? { hovered: hovered === true ? undefined : hovered, others } : hovered;
-}

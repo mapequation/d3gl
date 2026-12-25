@@ -189,14 +189,16 @@ describe("an open module is picked by its boundary ring on every backend (#476)"
     });
   }
 
-  it("on('hover' | 'click') hand a ring hit to the callbacks, on every backend", async () => {
+  it("on('hover' | 'click') and the tooltip get a ring hit, on every backend", async () => {
     for (const backend of BACKENDS) {
       const { net, el } = await engine(backend);
       const { rings } = drawn(net);
       const c = rings.reduce((a, b) => (b.r > a.r ? b : a)); // module 1, the largest ring
       const hovers: (HoverHit | null)[] = [];
       const clicks: (HoverHit | null)[] = [];
+      const tips: (boolean | undefined)[] = [];
       net.on("hover", (h) => hovers.push(h)).on("click", (h) => clicks.push(h));
+      net.interactive({ tooltip: (d) => { tips.push(d.open); return "tip"; } });
       const r = el.getBoundingClientRect();
       const at = { clientX: r.left + c.x, clientY: r.top + c.y - c.r, bubbles: true }; // the ring's top
       el.dispatchEvent(new PointerEvent("pointermove", at));
@@ -205,6 +207,7 @@ describe("an open module is picked by its boundary ring on every backend (#476)"
       expect(isOpen(hovers.at(-1) ?? null), `${backend}: hover`).toBe(true);
       expect(isOpen(clicks.at(-1) ?? null), `${backend}: click`).toBe(true);
       expect(datumOf(clicks.at(-1) ?? null)?.path, backend).toEqual([1]);
+      expect(tips, `${backend}: the tooltip sees the open module (#332)`).toEqual([true]);
       net.destroy();
       el.remove();
     }
