@@ -1345,9 +1345,6 @@ export class Network extends BaseEngine {
    *  tree's crowding is held at `Infinity` meanwhile — the cut opens aggregates by the footprint rule alone —
    *  and computed once when it settles or stops. */
   private layoutLive = false;
-  /** True while a nested layout (#324) solves on the worker/gpu. It streams positions only — never a LOD
-   *  tree — so the main thread keeps even a structural tree's geometry up to date meanwhile. */
-  private nestedSolving = false;
   /** Dedup guard for the one-shot deferred main-thread LOD-tree fallback (see {@link scheduleLODFallback}). */
   private lodFallbackScheduled = false;
   /** Whether the queued fallback is a build {@link lod} deferred before any layout (see
@@ -2275,7 +2272,7 @@ export class Network extends BaseEngine {
    * transition still easing, stops where it is and goes on, warm, when the view is shown again.
    */
   private parkLayout(layout: ViewLayout): void {
-    if (this.layoutLive || this.nestedSolving || this.transition?.running === true) {
+    if (this.layoutLive || this.transition?.running === true) {
       // Read where it stands before stopping it: it goes on from there, not from full heat.
       layout.resume = this.transition?.running ? null : (this.layoutHandle?.continuation?.() ?? null);
       this.haltLayout();
@@ -3529,7 +3526,8 @@ export class Network extends BaseEngine {
    * running — `data()` stopped it, and the next such layout streams its tree from a worker whichever
    * transport it resolves to (#375), as the next worker layout would (the deferred fallback builds one if
    * none follows). A GPU solve without that worker (LOD enabled after it started, or the worker failed)
-   * keeps a main-thread tree, refit per frame.
+   * keeps a main-thread tree, refit per frame. So does a nested run ({@link WorkerLayoutHandle.nested}): this
+   * answers by transport alone, and {@link recomputeLODGeometry} makes that exception.
    */
   private lodTreeFromWorker(): boolean {
     const transport = this.streamingTransport();
@@ -3573,7 +3571,6 @@ export class Network extends BaseEngine {
       const oneFrame = tween !== null;
       // Created now, as the transition is: it eases from the positions on screen when the first frame lands.
       const follower = follows ? this.followStream(graph) : null;
-      this.nestedSolving = true;
       const awaited = tree instanceof Promise;
       const solveOn = (t: LODTree): WorkerLayoutHandle | null => {
         const { parent } = t;
@@ -3618,7 +3615,9 @@ export class Network extends BaseEngine {
         follower?.tween.stop();
         return;
       }
-      this.onLayoutSettled(tween ? this.transitionHandle(tween, solve) : follower ? this.followHandle(follower.tween, solve) : solve);
+      const handle = tween ? this.transitionHandle(tween, solve) : follower ? this.followHandle(follower.tween, solve) : solve;
+      handle.nested = true;
+      this.onLayoutSettled(handle);
     } else {
       const { parent } = tree;
       if (!parent) return; // provided module trees always carry their parent map
@@ -3800,7 +3799,6 @@ export class Network extends BaseEngine {
         if (this.layoutHandle !== handle) return; // a newer layout superseded this one
         this.layoutLive = false; // the crowding is computed from here on: once below, then per position pass
         this.transition = null;
-        this.nestedSolving = false;
         prepare?.();
         if (this.activeView === "both" && this.stateData) this.syncBoth(); // the dots follow the settled physical layout (#495)
         this.recomputeLODGeometry(true);
@@ -3813,7 +3811,6 @@ export class Network extends BaseEngine {
         if (this.layoutHandle !== handle) return;
         this.layoutLive = false;
         this.transition = null;
-        this.nestedSolving = false;
       },
     );
   }
@@ -4130,7 +4127,6 @@ export class Network extends BaseEngine {
     this.fitCamera = null;
     this.lodStreaming = false; // no worker run is in flight to stream the LOD tree any more
     this.lodRetired.length = 0; // their worker is gone: the buffers stay here, for the collector
-    this.nestedSolving = false;
     this.streamPending = false; // a streamed frame still waiting to draw belongs to the halted run…
     if (this.moved === null) this.withdrawRedraw(); // …and so does its redraw, unless a drag move waits too
   }
@@ -6031,8 +6027,8 @@ export class Network extends BaseEngine {
     }
     // A worker streams the tree on this backend; don't build one on the main thread (the whole point of
     // worker-LOD). A module hierarchy is the exception — the worker doesn't build it, so the main thread
-    // must (it takes the module branch below) — and so is a nested layout's run, which streams positions
-    // only (#324), and a run streaming the other kind of tree (a source switch mid-run). The settle
+    // must (it takes the module branch below) — and so is a nested layout's run, live or settled, which
+    // streams positions only (#324, #389), and a run streaming the other kind of tree (a source switch mid-run). The settle
     // handler / deferred fallback force a build when no worker streamed one. A spatial tree the worker does
     // not stream (the source switched to "spatial" after launch) follows the positions from here for as
     // long as the worker lives — a drag's reheat moves them after the run settled too (#343). A GPU layout
@@ -6040,7 +6036,7 @@ export class Network extends BaseEngine {
     // worker's (#377): wait.
     const workerLive = this.layoutHandle !== null && this.streamingTransport() === "worker";
     const streamsOtherKind = (this.lodStreaming && this.lodWorkerSource !== kind) || (kind === "spatial" && workerLive && this.lodWorkerSource !== "spatial");
-    if (!moduleTree && !this.stateData && this.lodTreeFromWorker() && !forceMain && !this.nestedSolving && !streamsOtherKind) return;
+    if (!moduleTree && !this.stateData && this.lodTreeFromWorker() && !forceMain && !this.layoutHandle?.nested && !streamsOtherKind) return;
     const graph = this.graph;
     if (moduleTree) {
       // Carries flow-weighted super-edges from the graph's directed edges (the sum of subsumed edge

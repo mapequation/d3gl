@@ -131,6 +131,12 @@ export interface WorkerLayoutHandle {
    * already-computed layout (#328) — so {@link Network.layoutTransport} reports `"none"`.
    */
   mainThread?: boolean;
+  /**
+   * `true` when the engine runs a nested layout through this handle (#324), on whichever transport. It streams
+   * positions only, never an LOD tree, so for as long as the handle is the engine's layout — while it solves
+   * and after it settled (#389) — the main thread keeps the tree's geometry up to date.
+   */
+  nested?: boolean;
   /** Resolves when the layout first converges or is stopped. The worker stays **alive** after
    *  convergence (idle, not terminated) so a node-drag can reheat it (#140); only {@link stop} tears it down. */
   settled: Promise<void>;
