@@ -392,7 +392,9 @@ fences the frame, and harvests with `getBufferSubData` once that fence has signa
   render cost: a hidden tab pauses rAF, and a long task delays it. Taken at face value, one such gap once
   held the layout's repaints back for as long again. So `RepaintThrottle` does not sample across a
   `visibilitychange` or an idle resume, and it uses the smaller of the last two stall samples: a real GPU
-  cost repeats after every repaint, and a one-off gap does not.
+  cost repeats after every repaint, and a one-off gap does not. It also forgets the stalls measured before
+  the pause (#396): a drag that resumed the layout once waited 4-9 s for its first repaint because of the
+  fit-view frames before it (SwiftShader, 100k nodes).
 - **The stats a copy carries must describe the positions it copies.** The harvest refuses a non-finite
   layout by checking the reductions' stats before it touches `graph.positions`. Those stats come from the
   last prep (item P), so they describe the positions *before* that tick's integrate. The first version
@@ -460,11 +462,6 @@ per-frame step (`lodFrameStep` via `answerLODGeometry`, `network/lod-refit.ts`).
   released; the worker then never skips (`lod-relay.test.ts` pins both). A frame id the worker already built
   still brings no tree (the convergence stop); the relay has no adoption refit (the first tree comes with the
   first harvest), so `settled` is never held for it.
-- **A drag from idle inherits the last run's stall samples.** The repaint throttle keeps its stall samples
-  while the layout idles, so on software GL, where a fit-view LOD frame at 100k nodes stalls the GPU for
-  seconds, a drag's first reflow repaint can land 4-9 s after the drag starts (SwiftShader; on a GPU the
-  stall term is about 0). A test that expects a repaint within a fixed number of drag frames flakes:
-  T7's drag legs hold the node still until one lands (at most 20 s).
 
 ## GPU layout multilevel seed: one solver, levels as budgeted work items, nothing read back (#353)
 

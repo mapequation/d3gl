@@ -305,13 +305,6 @@ const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimation
 /** Frames a drag holds its node (one pointer move each), and frames observed after the release. */
 const DRAG_FRAMES = 24;
 const COOL_FRAMES = 24;
-/**
- * After its moves, a drag keeps holding its node, still, until the layout has repainted once, for at most
- * this long. The repaint throttle keeps the stall samples of the run before the drag, so on software GL
- * (SwiftShader: seconds of GPU stall per fit-view frame at 100k, measured 4.5-9.3 s intervals) the first
- * reflow repaint can land after the DRAG_FRAMES moves. On a GPU the stall term is about 0.
- */
-const HOLD_UNTIL_REPAINT_MS = 20_000;
 /** Zoom of the drag: leaves are drawn at their own size under either reduction state (spacing ≈ 56 world units). */
 const DRAG_K = 4;
 /** Nodes {@link centreOnDrawnLeaf} tries before it gives up. */
@@ -353,8 +346,7 @@ interface DragLeg {
 
 /**
  * Grab a drawn leaf of the settled layout on `net` (the first from node `from` on), drag it for DRAG_FRAMES
- * frames, hold it still until the layout has repainted (at most HOLD_UNTIL_REPAINT_MS), release, watch
- * COOL_FRAMES frames.
+ * frames, release, watch COOL_FRAMES frames.
  */
 async function dragLeg(net: Network, host: HTMLElement, graph: NetworkGraph, from: number): Promise<DragLeg> {
   centreOnDrawnLeaf(net, graph, from);
@@ -383,8 +375,6 @@ async function dragLeg(net: Network, host: HTMLElement, graph: NetworkGraph, fro
       moveMs.push(performance.now() - t0);
       await nextFrame();
     }
-    const holdUntil = performance.now() + HOLD_UNTIL_REPAINT_MS;
-    while (!frames.some((s) => s.repainted) && performance.now() < holdUntil) await nextFrame();
     released = frames.length;
     pointer("pointerup", W / 2 + 8 + 4 * DRAG_FRAMES, H / 2 - 2 * DRAG_FRAMES);
     for (let f = 0; f < COOL_FRAMES; f++) await nextFrame();
@@ -659,7 +649,8 @@ function assertDrag(label: string, leg: DragLeg, transportP95Ms: number, encodeM
   expect(leg.held.length).toBeGreaterThan(DRAG_FRAMES / 2);
   // The layout reflows while the node is held: ticks run and positions reach the screen.
   expect(heldTicks, "no reheat ticks while held").toBeGreaterThan(0);
-  expect(repaints.length, "no layout repaint during the drag").toBeGreaterThan(0);
+  // During the moves, not only the re-cool: the throttle forgets the last run's stalls when it resumes (#396).
+  expect(leg.held.filter((s) => s.repainted).length, "no layout repaint while the node was dragged").toBeGreaterThan(0);
 
   // The transport's per-frame bounds hold through the drag and the re-cool.
   expect(quantile(transport, 0.95)).toBeLessThan(transportP95Ms);
