@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import type { LayerSpec } from "../../map/base-engine.js";
 import { Network } from "../network.js";
 import { buildGraph, type NetworkGraph } from "../graph.js";
 import { perfBudget, perfN } from "../../__tests__/perf-budget.js";
@@ -45,12 +44,12 @@ class PushProbe extends Network {
   /** Layers built, and those built while the backend still held drawables. */
   built = 0;
   builtBesideOld = 0;
-  protected override installLayer<D>(spec: LayerSpec<D>): void {
-    this.built++;
-    if (this.drawn > 0) this.builtBesideOld++;
-    super.installLayer(spec);
-  }
   watch(): void {
+    this.installLayer = (spec) => {
+      this.built++;
+      if (this.drawn > 0) this.builtBesideOld++;
+      super.installLayer(spec);
+    };
     const backend = this.backend();
     if (!backend) throw new Error("no live backend");
     const setLayers = backend.setLayers.bind(backend);
@@ -139,7 +138,8 @@ describe("network() Canvas/SVG rebuild hands its Scene over once (#360)", () => 
   for (const { backend, n } of BACKENDS) {
     for (const state of STATES) {
       it(`${backend}, ${state} (N=${n.toLocaleString()}): one push and one paint per position frame`, () => {
-        const r = results.get(`${backend} ${state}`);        if (!r) throw new Error("the frames did not run");
+        const r = results.get(`${backend} ${state}`);
+        if (!r) throw new Error("the frames did not run");
         // Non-vacuity: a frame draws glyphs, and without the aggregate cut at least every node and tree link.
         expect(r.drawn).toBeGreaterThan(state === "LOD on" ? 0 : 2 * (n - 1));
         expect(r.built).toBeGreaterThanOrEqual(FRAMES * 5);
