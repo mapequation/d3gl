@@ -216,7 +216,7 @@ export interface DataLabelOptions<D = unknown> {
  * and its accessors (`fill`/`stroke`/`tooltip`/`hover`) stay bound to the same `D` and can't
  * detype. {@link BaseEngine} stores specs datum-erased (`LayerSpec<unknown>` — the engine
  * never inspects a datum, it only pairs `data[i]` back with the layer's own accessors);
- * the typed→erased hand-off happens at the {@link BaseEngine.registerLayer} overload.
+ * the typed→erased hand-off happens at the {@link BaseEngine.installLayer} overload.
  */
 export interface LayerSpec<D = unknown> {
   name: string;
@@ -397,7 +397,7 @@ export abstract class BaseEngine {
   /** Selected ids per layer (gesture-driven multi-select, #79). */
   private selected = new Map<string, Set<string | number>>();
   /** Scene layers selected while {@link awaitedLayer} (#428): the selection's style overrides need the
-   *  layer's ids, so {@link registerLayer} builds them when the layer arrives. */
+   *  layer's ids, so {@link installLayer} builds them when the layer arrives. */
   private pendingSelection = new Set<string>();
   /** Transient hover ids per instanced-lane layer (#105 N7c-2) — the hover-ring set, distinct from
    *  the persistent `selected` set. Read by a lane's companion highlight strategy. At most one entry. */
@@ -1019,7 +1019,7 @@ export abstract class BaseEngine {
    *  Always stores the spec so a not-ready registration is replayed on backend install.
    *  When a backend IS live: activate it if supported, else remove the spec + throw
    *  (an explicit unsupported backend, e.g. SVG). When no backend is live yet: defer.
-   *  The generic overload is the typed→erased seam (see {@link registerLayer}). */
+   *  The generic overload is the typed→erased seam (see {@link installLayer}). */
   protected registerPassThrough<D>(spec: PassThroughSpec<D>): void;
   protected registerPassThrough(spec: PassThroughSpec): void {
     this.ptSpecs.set(spec.name, spec);
@@ -1358,7 +1358,7 @@ export abstract class BaseEngine {
     const ids = idOrIds == null ? null : Array.isArray(idOrIds) ? [...idOrIds] : [idOrIds as string | number];
     const spec = this.specs.find((s) => s.name === name);
     if (!spec) {
-      // An awaited layer (#428) keeps the highlight by name; registerLayer draws it.
+      // An awaited layer (#428) keeps the highlight by name; installLayer builds it.
       if (this.awaitedLayer(name) !== "scene") return this;
       if (ids === null) this.highlights.delete(name);
       else this.highlights.set(name, { ids, styleOrDraw });
@@ -2185,7 +2185,7 @@ export abstract class BaseEngine {
       this.host.addEventListener("pointercancel", this.onPointerCancel);
     } else if (event === "select") {
       // Pure observer — registering on("select") does NOT attach gesture listeners.
-      // Gesture attachment happens in registerLayer when a layer has `selectable` set.
+      // Gesture attachment happens in installLayer when a layer has `selectable` set.
       this.selectCb = cb as ((selected: HoverHit[], ev?: PointerEvent) => void) | null;
     }
     return this;
